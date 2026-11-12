@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import math
 import re
+import time
 from typing import Any, cast
 
 from homeassistant.components.number import NumberEntity, NumberMode
@@ -19,9 +20,20 @@ from .const import DOMAIN
 from .device_support.device_registry import get_control_range, map_control_field
 from .entity_loader import async_setup_dynamic_entities
 from .number_range import compute_range_and_step, is_hint_range_usable
-from .utils import control_value_kind, create_device_info
+from .utils import (
+    async_write_setting,
+    control_value_kind,
+    create_device_info,
+    optimistic_state,
+)
 
 _LOGGER = logging.getLogger(__name__)
+
+# The polled payload is the collector's last upload to the cloud, so for a few
+# minutes after a write it still carries the old value and would undo it here.
+# shortcut: a change made elsewhere inside this window shows only once it ends;
+# upgrade if the API ever timestamps its data points.
+_STALE_POLL_SECONDS = 600
 
 _NUMBER_WITH_OPTIONAL_UNIT_RE = re.compile(
     r"^\s*([+-]?(?:\d+(?:\.\d*)?|\.\d+))\s*[^\d]*$"
@@ -154,6 +166,8 @@ class DessMonitorNumber(CoordinatorEntity, NumberEntity):
         self._api_name = api_name
         self._param_id = param_id
         self._hint = hint
+        # (value, monotonic deadline) of a write the cloud may not show yet.
+        self._written: tuple[float, float] | None = None
         self._attr_native_unit_of_measurement = unit
         # A range taken from the device manual beats anything derived from the
         # API, which reports no hint at all for several collectors.
@@ -266,6 +280,12 @@ class DessMonitorNumber(CoordinatorEntity, NumberEntity):
     def _handle_coordinator_update(self) -> None:
         """Refresh controls also exposed in the normal polled payload."""
         value = self._value_from_coordinator()
+        if value is not None and self._written is not None:
+            written, deadline = self._written
+            if math.isclose(value, written) or time.monotonic() >= deadline:
+                self._written = None
+            else:
+                value = None  # uploaded before our write
         if value is not None:
             self._attr_native_value = value
             if self._documented_range is None and not is_hint_range_usable(
@@ -282,6 +302,11 @@ class DessMonitorNumber(CoordinatorEntity, NumberEntity):
 
         super()._handle_coordinator_update()
 
+    def _is_value(self, raw: str, value: float) -> bool:
+        """Whether a read-back control value is the requested number."""
+        shown = self._coerce_value(raw)
+        return shown is not None and math.isclose(shown, value)
+
     async def async_set_native_value(self, value: float) -> None:
         """Update the current value."""
         if not math.isfinite(value):
@@ -293,21 +318,29 @@ class DessMonitorNumber(CoordinatorEntity, NumberEntity):
         device = coordinator.data.get(self._device_sn, {}).get("device", {})
         collector = coordinator.data.get(self._device_sn, {}).get("collector", {})
 
+        # Armed before the write: a poll landing mid-write must not undo it.
+        deadline = time.monotonic() + _STALE_POLL_SECONDS
+        self._written = (value, deadline)
         try:
-            await coordinator.api.set_device_control_value(
-                pn=collector.get("pn"),
-                devcode=device.get("devcode"),
-                devaddr=device.get("devaddr"),
-                sn=self._device_sn,
-                param_id=self._param_id,
-                value=str(value),
-            )
-            self._attr_native_value = value
-            if self._device_sn in coordinator.ctrl_value_cache:
-                coordinator.ctrl_value_cache[self._device_sn][self._param_id] = str(
-                    value
+            with optimistic_state(self, "_attr_native_value", value):
+                raw = await async_write_setting(
+                    coordinator.api,
+                    lambda shown: self._is_value(shown, value),
+                    pn=collector.get("pn"),
+                    devcode=device.get("devcode"),
+                    devaddr=device.get("devaddr"),
+                    sn=self._device_sn,
+                    param_id=self._param_id,
+                    value=str(value),
                 )
+            confirmed = self._coerce_value(raw)
+            if confirmed is not None:
+                self._attr_native_value = confirmed
+                self._written = (confirmed, deadline)
+            if self._device_sn in coordinator.ctrl_value_cache:
+                coordinator.ctrl_value_cache[self._device_sn][self._param_id] = raw
             self.async_write_ha_state()
         except Exception as err:
+            self._written = None
             _LOGGER.error("Failed to set value for %s: %s", self._attr_unique_id, err)
             raise

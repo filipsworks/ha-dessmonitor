@@ -264,7 +264,7 @@ def test_external_value_refreshes_without_control_cache() -> None:
 
 
 async def test_successful_write_updates_state_and_cache() -> None:
-    """State is updated only after DessMonitor accepts the requested value."""
+    """The value is shown at once and kept when DessMonitor accepts it."""
     coordinator = _make_coordinator()
     coordinator.api.set_device_control_value = AsyncMock(return_value={"err": 0})
     entity = _make_entity(coordinator)
@@ -282,7 +282,7 @@ async def test_successful_write_updates_state_and_cache() -> None:
     )
     assert entity.native_value == 25.0
     assert coordinator.ctrl_value_cache["SN-1"]["bat_current"] == "25.0"
-    write_state.assert_called_once_with()
+    assert write_state.call_count == 2  # shown at once, then confirmed
 
 
 async def test_successful_write_without_control_cache_updates_state() -> None:
@@ -297,16 +297,20 @@ async def test_successful_write_without_control_cache_updates_state() -> None:
 
     assert entity.native_value == 25.0
     assert coordinator.ctrl_value_cache == {}
-    write_state.assert_called_once_with()
+    assert write_state.call_count == 2
 
 
 async def test_failed_write_preserves_state_and_cache() -> None:
     """An API rejection must not be represented as a successful local change."""
     coordinator = _make_coordinator()
-    coordinator.api.set_device_control_value = AsyncMock(
-        side_effect=RuntimeError("device rejected value")
-    )
     entity = _make_entity(coordinator)
+    shown_during_write: list[float | None] = []
+
+    async def _reject(**_: object) -> None:
+        shown_during_write.append(entity.native_value)
+        raise RuntimeError("device rejected value")
+
+    coordinator.api.set_device_control_value = _reject
 
     with (
         patch.object(entity, "async_write_ha_state") as write_state,
@@ -314,9 +318,53 @@ async def test_failed_write_preserves_state_and_cache() -> None:
     ):
         await entity.async_set_native_value(25.0)
 
+    assert shown_during_write == [25.0]  # no snap-back while the write runs
     assert entity.native_value == 9.0
     assert coordinator.ctrl_value_cache["SN-1"]["bat_current"] == "9"
-    write_state.assert_not_called()
+    assert write_state.call_count == 2  # shown, then rolled back
+
+    coordinator.data["SN-1"]["data"][0]["val"] = "11"
+    with patch.object(entity, "async_write_ha_state"):
+        entity._handle_coordinator_update()
+    assert entity.native_value == 11.0  # a failed write holds off no poll
+
+
+async def test_stale_poll_after_write_cannot_revert_the_value() -> None:
+    """Polled cloud data predates a fresh write until the collector uploads.
+
+    Seen live: 80 -> 50 written, the next poll put 80 back, and the poll after
+    that showed 50 again.
+    """
+    coordinator = _make_coordinator()
+    coordinator.api.set_device_control_value = AsyncMock(return_value={"err": 0})
+    entity = _make_entity(coordinator)
+    point = coordinator.data["SN-1"]["data"][0]
+
+    with patch.object(entity, "async_write_ha_state"):
+        await entity.async_set_native_value(25.0)
+        entity._handle_coordinator_update()  # the cloud still reports 9
+        assert entity.native_value == 25.0
+        assert coordinator.ctrl_value_cache["SN-1"]["bat_current"] == "25.0"
+
+        point["val"] = "25"
+        entity._handle_coordinator_update()  # the cloud caught up
+        point["val"] = "30"
+        entity._handle_coordinator_update()  # a later change made elsewhere
+        assert entity.native_value == 30.0
+
+
+async def test_poll_is_believed_again_once_the_hold_off_expires() -> None:
+    """A device that settled on another value is not masked forever."""
+    coordinator = _make_coordinator()
+    coordinator.api.set_device_control_value = AsyncMock(return_value={"err": 0})
+    entity = _make_entity(coordinator)
+
+    with patch.object(entity, "async_write_ha_state"):
+        await entity.async_set_native_value(25.0)
+        entity._written = (25.0, 0.0)  # deadline long past
+        entity._handle_coordinator_update()
+
+    assert entity.native_value == 9.0
 
 
 @pytest.mark.parametrize("value", [float("nan"), float("inf"), float("-inf")])

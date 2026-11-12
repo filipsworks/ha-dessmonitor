@@ -16,7 +16,7 @@ from . import DessMonitorDataUpdateCoordinator
 from .const import DOMAIN
 from .device_support.device_registry import map_control_field
 from .entity_loader import async_setup_dynamic_entities
-from .utils import create_device_info
+from .utils import async_write_setting, create_device_info, optimistic_state
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -161,6 +161,10 @@ class DessMonitorSelect(CoordinatorEntity, SelectEntity):
                 if mapped:
                     self._attr_current_option = mapped
 
+    def _is_option(self, raw: str, option: str) -> bool:
+        """Whether a read-back value (label or key) is the requested option."""
+        return raw == option or self._value_to_option.get(raw) == option
+
     async def async_select_option(self, option: str) -> None:
         """Change the selected option."""
         coordinator = cast(DessMonitorDataUpdateCoordinator, self.coordinator)
@@ -176,14 +180,22 @@ class DessMonitorSelect(CoordinatorEntity, SelectEntity):
         collector = coordinator.data.get(self._device_sn, {}).get("collector", {})
 
         try:
-            await coordinator.api.set_device_control_value(
-                pn=collector.get("pn"),
-                devcode=device.get("devcode"),
-                devaddr=device.get("devaddr"),
-                sn=self._device_sn,
-                param_id=self._param_id,
-                value=api_value,
-            )
+            with optimistic_state(self, "_attr_current_option", option):
+                raw = await async_write_setting(
+                    coordinator.api,
+                    lambda shown: self._is_option(shown, option),
+                    pn=collector.get("pn"),
+                    devcode=device.get("devcode"),
+                    devaddr=device.get("devaddr"),
+                    sn=self._device_sn,
+                    param_id=self._param_id,
+                    value=api_value,
+                )
+            # A read-back reports the option label; the ack path echoes the key.
+            if raw in self._attr_options:
+                option = raw
+            elif raw in self._value_to_option:
+                option = self._value_to_option[raw]
             self._attr_current_option = option
             if self._device_sn in coordinator.ctrl_value_cache:
                 coordinator.ctrl_value_cache[self._device_sn][self._param_id] = option

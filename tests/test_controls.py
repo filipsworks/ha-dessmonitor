@@ -86,7 +86,7 @@ async def test_select_write_remains_cloud_backed_in_hybrid() -> None:
     )
     assert entity.current_option == "Utility"
     assert coordinator.ctrl_value_cache["DEVICE-SERIAL"]["mode"] == "Utility"
-    write_state.assert_called_once_with()
+    assert write_state.call_count == 2  # shown at once, then confirmed
 
 
 async def test_action_button_remains_cloud_backed_in_hybrid() -> None:

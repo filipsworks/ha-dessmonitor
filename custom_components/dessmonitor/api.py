@@ -16,6 +16,12 @@ from .const import API_BASE_URL, UNITS, VERSION
 
 _LOGGER = logging.getLogger(__name__)
 
+# ctrlDevice either answers within about a second or not at all (a lost reply
+# on a lossy route), so waiting longer only delays the read-back that settles it.
+_CTRL_TIMEOUT_SECONDS = 5
+# Cloud-side timeout: the platform stopped waiting for the device reply.
+_ERR_TIMEOUT = 0x0002
+
 
 def _mask_identifier(value: str | None) -> str:
     """Return a redacted identifier for logging."""
@@ -90,7 +96,10 @@ class DessMonitorAPI:
         return expired
 
     async def _make_request(
-        self, action: str, params: dict[str, Any] | None = None
+        self,
+        action: str,
+        params: dict[str, Any] | None = None,
+        timeout: float = 30,
     ) -> dict[str, Any]:
         """Make API request."""
         self._ensure_session()
@@ -105,7 +114,7 @@ class DessMonitorAPI:
             "Making %s request with %d parameters", action, len(params) if params else 0
         )
 
-        response_data = await self._fetch_json(action, url)
+        response_data = await self._fetch_json(action, url, timeout)
         return self._validate_api_response(action, response_data)
 
     def _ensure_session(self) -> None:
@@ -138,10 +147,11 @@ class DessMonitorAPI:
             url += f"&token={self.token}"
         return f"{url}{action_string}"
 
-    async def _fetch_json(self, action: str, url: str) -> dict[str, Any]:
+    async def _fetch_json(
+        self, action: str, url: str, timeout_seconds: float = 30
+    ) -> dict[str, Any]:
         """Execute HTTP GET and return JSON payload."""
         assert self._session is not None
-        timeout_seconds = 30
 
         try:
             async with async_timeout.timeout(timeout_seconds):
@@ -151,14 +161,16 @@ class DessMonitorAPI:
                         return await response.json()
                     except (aiohttp.ContentTypeError, ValueError) as err:
                         _LOGGER.error("Invalid JSON response for action '%s'", action)
-                        raise DessMonitorError("Invalid response from server") from err
+                        raise DessMonitorConnectionError(
+                            "Invalid response from server"
+                        ) from err
         except asyncio.TimeoutError as err:
             _LOGGER.error(
                 "API request for action '%s' timed out after %ss",
                 action,
                 timeout_seconds,
             )
-            raise DessMonitorError("Request timed out") from err
+            raise DessMonitorTimeoutError("Request timed out") from err
         except asyncio.CancelledError as err:
             _LOGGER.error(
                 "API request for action '%s' was cancelled (likely due to timeout)",
@@ -171,13 +183,15 @@ class DessMonitorAPI:
                 err.status,
                 action,
             )
-            raise DessMonitorError(f"Server returned HTTP {err.status}") from err
+            raise DessMonitorConnectionError(
+                f"Server returned HTTP {err.status}"
+            ) from err
         except aiohttp.ClientError as err:
             error_type = type(err).__name__
             _LOGGER.error(
                 "HTTP request failed for action '%s' (%s)", action, error_type
             )
-            raise DessMonitorError(f"Request failed ({error_type})") from err
+            raise DessMonitorConnectionError(f"Request failed ({error_type})") from err
 
     @staticmethod
     def _validate_api_response(action: str, data: dict[str, Any]) -> dict[str, Any]:
@@ -191,6 +205,9 @@ class DessMonitorAPI:
                 action,
                 error_msg,
             )
+            if error_code == _ERR_TIMEOUT:
+                # Like a lost reply: the command may still have been applied.
+                raise DessMonitorTimeoutError(error_msg)
             raise DessMonitorError(error_msg)
         return data
 
@@ -702,7 +719,13 @@ class DessMonitorAPI:
         return param_settings
 
     async def get_device_control_value(
-        self, pn: str, devcode: int, devaddr: int, sn: str, field_id: str
+        self,
+        pn: str,
+        devcode: int,
+        devaddr: int,
+        sn: str,
+        field_id: str,
+        timeout: float = 30,
     ) -> dict[str, Any]:
         """Get current value of a single control field (queryDeviceCtrlValue)."""
         response = await self._make_request(
@@ -716,6 +739,7 @@ class DessMonitorAPI:
                 "i18n": "en_US",
                 "source": "1",
             },
+            timeout=timeout,
         )
         return response.get("dat", {})
 
@@ -747,8 +771,25 @@ class DessMonitorAPI:
             "source": "1",
         }
 
-        return await self._make_request("ctrlDevice", params)
+        return await self._make_request(
+            "ctrlDevice", params, timeout=_CTRL_TIMEOUT_SECONDS
+        )
 
 
 class DessMonitorError(Exception):
     """Exception raised for DessMonitor API errors."""
+
+
+class DessMonitorConnectionError(DessMonitorError):
+    """No usable reply came back (dropped connection, HTTP error, bad payload).
+
+    Whether the server acted on the request is unknown.
+    """
+
+
+class DessMonitorTimeoutError(DessMonitorConnectionError):
+    """No reply arrived in time.
+
+    For ``ctrlDevice`` this is not a failed write: the command normally
+    reaches the inverter within a second and only the reply is lost.
+    """

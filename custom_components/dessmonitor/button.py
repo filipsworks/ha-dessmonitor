@@ -13,6 +13,7 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from . import DessMonitorDataUpdateCoordinator
+from .api import DessMonitorConnectionError
 from .const import DOMAIN
 from .device_support.device_registry import map_control_field
 from .entity_loader import async_setup_dynamic_entities, disable_replaced_entities
@@ -149,11 +150,22 @@ class DessMonitorButton(CoordinatorEntity, ButtonEntity):
         device = coordinator.data.get(self._device_sn, {}).get("device", {})
         collector = coordinator.data.get(self._device_sn, {}).get("collector", {})
 
-        await coordinator.api.set_device_control_value(
-            pn=collector.get("pn"),
-            devcode=device.get("devcode"),
-            devaddr=device.get("devaddr"),
-            sn=self._device_sn,
-            param_id=self._param_id,
-            value=self._api_value,
-        )
+        try:
+            await coordinator.api.set_device_control_value(
+                pn=collector.get("pn"),
+                devcode=device.get("devcode"),
+                devaddr=device.get("devaddr"),
+                sn=self._device_sn,
+                param_id=self._param_id,
+                value=self._api_value,
+            )
+        except DessMonitorConnectionError as err:
+            # Usually the command reached the inverter and only the reply was
+            # lost. A one-shot action cannot be read back, and it must never be
+            # repeated automatically - nor abort the automation that fired it.
+            _LOGGER.warning(
+                "No usable reply to %s (%s); it was most likely executed and is "
+                "not being repeated",
+                self._attr_unique_id,
+                err,
+            )
