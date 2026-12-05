@@ -59,8 +59,9 @@ release branch.
 
 ## How HACS handles the RC
 
-HACS uses GitHub releases for this repository because `hacs.json` enables ZIP
-releases and names `ha-dessmonitor.zip` as the installable asset.
+HACS installs the `custom_components/dessmonitor` folder straight from the
+repository. It offers GitHub releases as versions; with no releases it installs
+from the default branch.
 
 - With the repository Pre-release switch off, HACS excludes prereleases from
   update checks and the version selector. A user who does nothing stays on the
