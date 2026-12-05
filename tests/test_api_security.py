@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import logging
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 import aiohttp
 import pytest
@@ -30,3 +30,19 @@ async def test_transport_error_never_exposes_signed_url(
     assert "SECRET-TOKEN" not in visible
     assert signed_url not in visible
     assert "queryDeviceLastData" in visible
+
+
+async def test_device_data_system_exception_is_not_logged_as_error(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """err 3 on queryDeviceLastData is handled by the coordinator, not an error."""
+    api = DessMonitorAPI("user", "password", session=MagicMock())
+    api._fetch_json = AsyncMock(
+        return_value={"err": 3, "desc": "ERR_SYSTEM_EXCEPTION"}
+    )
+
+    with caplog.at_level(logging.DEBUG), pytest.raises(DessMonitorError):
+        await api.get_device_last_data("PN", 2452, 1, "SN")
+
+    assert "ERR_SYSTEM_EXCEPTION" in caplog.text
+    assert not [r for r in caplog.records if r.levelno >= logging.WARNING]

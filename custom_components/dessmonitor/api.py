@@ -100,8 +100,15 @@ class DessMonitorAPI:
         action: str,
         params: dict[str, Any] | None = None,
         timeout: float = 30,
+        *,
+        caller_reports_failure: bool = False,
     ) -> dict[str, Any]:
-        """Make API request."""
+        """Make API request.
+
+        ``caller_reports_failure`` lowers this layer's own logging to debug for
+        a request whose caller decides what a failure means and logs it itself.
+        The exception is raised either way, so nothing is swallowed.
+        """
         self._ensure_session()
         await self._ensure_token(action)
 
@@ -114,8 +121,12 @@ class DessMonitorAPI:
             "Making %s request with %d parameters", action, len(params) if params else 0
         )
 
-        response_data = await self._fetch_json(action, url, timeout)
-        return self._validate_api_response(action, response_data)
+        response_data = await self._fetch_json(
+            action, url, timeout, caller_reports_failure=caller_reports_failure
+        )
+        return self._validate_api_response(
+            action, response_data, caller_reports_failure=caller_reports_failure
+        )
 
     def _ensure_session(self) -> None:
         """Ensure that an aiohttp session is available."""
@@ -148,10 +159,16 @@ class DessMonitorAPI:
         return f"{url}{action_string}"
 
     async def _fetch_json(
-        self, action: str, url: str, timeout_seconds: float = 30
+        self,
+        action: str,
+        url: str,
+        timeout_seconds: float = 30,
+        *,
+        caller_reports_failure: bool = False,
     ) -> dict[str, Any]:
         """Execute HTTP GET and return JSON payload."""
         assert self._session is not None
+        level = logging.DEBUG if caller_reports_failure else logging.ERROR
 
         try:
             async with async_timeout.timeout(timeout_seconds):
@@ -160,25 +177,30 @@ class DessMonitorAPI:
                     try:
                         return await response.json()
                     except (aiohttp.ContentTypeError, ValueError) as err:
-                        _LOGGER.error("Invalid JSON response for action '%s'", action)
+                        _LOGGER.log(
+                            level, "Invalid JSON response for action '%s'", action
+                        )
                         raise DessMonitorConnectionError(
                             "Invalid response from server"
                         ) from err
         except asyncio.TimeoutError as err:
-            _LOGGER.error(
+            _LOGGER.log(
+                level,
                 "API request for action '%s' timed out after %ss",
                 action,
                 timeout_seconds,
             )
             raise DessMonitorTimeoutError("Request timed out") from err
         except asyncio.CancelledError as err:
-            _LOGGER.error(
+            _LOGGER.log(
+                level,
                 "API request for action '%s' was cancelled (likely due to timeout)",
                 action,
             )
             raise DessMonitorError("Request cancelled") from err
         except aiohttp.ClientResponseError as err:
-            _LOGGER.error(
+            _LOGGER.log(
+                level,
                 "HTTP %s error for action '%s'",
                 err.status,
                 action,
@@ -188,18 +210,21 @@ class DessMonitorAPI:
             ) from err
         except aiohttp.ClientError as err:
             error_type = type(err).__name__
-            _LOGGER.error(
-                "HTTP request failed for action '%s' (%s)", action, error_type
+            _LOGGER.log(
+                level, "HTTP request failed for action '%s' (%s)", action, error_type
             )
             raise DessMonitorConnectionError(f"Request failed ({error_type})") from err
 
     @staticmethod
-    def _validate_api_response(action: str, data: dict[str, Any]) -> dict[str, Any]:
+    def _validate_api_response(
+        action: str, data: dict[str, Any], *, caller_reports_failure: bool = False
+    ) -> dict[str, Any]:
         """Validate API payload and raise errors when needed."""
         if data.get("err", 0) != 0:
             error_code = data.get("err")
             error_msg = data.get("desc", f"API error {error_code}")
-            _LOGGER.error(
+            _LOGGER.log(
+                logging.DEBUG if caller_reports_failure else logging.ERROR,
                 "API returned error %s for action '%s': %s",
                 error_code,
                 action,
@@ -528,7 +553,11 @@ class DessMonitorAPI:
             "i18n": "en",
         }
 
-        response = await self._make_request("queryDeviceLastData", params)
+        # The coordinator keeps the device's last values and warns once when
+        # this fails; a busy collector makes the cloud answer ERR_SYSTEM_EXCEPTION.
+        response = await self._make_request(
+            "queryDeviceLastData", params, caller_reports_failure=True
+        )
         device_data = response.get("dat", [])
 
         _LOGGER.debug("Retrieved %d data points for device %s", len(device_data), sn)
