@@ -18,6 +18,7 @@ from homeassistant.helpers.selector import (
     SelectSelectorConfig,
     SelectSelectorMode,
 )
+from homeassistant.helpers.storage import Store
 
 from .api import DessMonitorAPI, DessMonitorError
 from .const import (
@@ -601,7 +602,7 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):  # type: ignore[call
         """Update the core network settings of a standalone local entry."""
         entry = self._get_reconfigure_entry()
         if entry.data.get(CONF_CONNECTION_TYPE) != CONNECTION_TYPE_LOCAL:
-            return self.async_abort(reason="reconfigure_cloud_in_options")
+            return await self.async_step_reconfigure_cloud()
 
         errors: dict[str, str] = {}
         if user_input is not None:
@@ -622,6 +623,60 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):  # type: ignore[call
                 _default_local_ip(self.hass), advanced=True, defaults=defaults
             ),
             errors=errors,
+        )
+
+    async def async_step_reconfigure_cloud(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Log in to the DessMonitor API again, keeping options and entities."""
+        entry = self._get_reconfigure_entry()
+        errors: dict[str, str] = {}
+        if user_input is not None:
+            data = {
+                CONF_UPDATE_INTERVAL: DEFAULT_UPDATE_INTERVAL,
+                **entry.data,
+                **user_input,
+            }
+            await self.async_set_unique_id(data[CONF_USERNAME])
+            self._abort_if_unique_id_mismatch(reason="wrong_account")
+            try:
+                await validate_input(self.hass, data)
+            except CannotConnect:
+                errors["base"] = "cannot_connect"
+            except InvalidAuth:
+                errors["base"] = "invalid_auth"
+            except Exception:  # pylint: disable=broad-except
+                _LOGGER.exception(
+                    "Unexpected exception reconfiguring user %s",
+                    _mask_username(data[CONF_USERNAME]),
+                )
+                errors["base"] = "unknown"
+            else:
+                # Drop the cached token so the reload logs in with these credentials.
+                await Store(
+                    self.hass, 1, f"{DOMAIN}_{entry.entry_id}_auth"
+                ).async_remove()
+                return self.async_update_reload_and_abort(entry, data=data)
+
+        defaults = {**entry.data, **(user_input or {})}
+        return self.async_show_form(
+            step_id="reconfigure_cloud",
+            data_schema=vol.Schema(
+                {
+                    vol.Required(
+                        CONF_USERNAME, default=defaults.get(CONF_USERNAME, "")
+                    ): vol.All(str, vol.Length(min=1, max=100)),
+                    vol.Required(CONF_PASSWORD): vol.All(
+                        str, vol.Length(min=1, max=100)
+                    ),
+                    vol.Optional(
+                        CONF_COMPANY_KEY,
+                        default=defaults.get(CONF_COMPANY_KEY, DEFAULT_COMPANY_KEY),
+                    ): vol.All(str, vol.Length(min=1, max=100)),
+                }
+            ),
+            errors=errors,
+            description_placeholders={"default_company_key": DEFAULT_COMPANY_KEY},
         )
 
     async def async_step_import(self, import_data: dict[str, Any]) -> ConfigFlowResult:

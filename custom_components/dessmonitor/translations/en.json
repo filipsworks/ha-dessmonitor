@@ -104,6 +104,20 @@
           "local_poll_interval": "Polling interval",
           "local_redirect_confirmed": "Allow Home Assistant to request local data from this collector"
         }
+      },
+      "reconfigure_cloud": {
+        "title": "Reconfigure DessMonitor Cloud",
+        "description": "Log in to the DessMonitor API again, for example after a password change. Options, devices, and entities are kept. The entry reloads after saving.",
+        "data": {
+          "username": "Username",
+          "password": "Password",
+          "company_key": "Company Key (leave default unless specified by your installer)"
+        },
+        "data_description": {
+          "username": "Must be the account this entry already uses",
+          "password": "Your DessMonitor account password",
+          "company_key": "Your company/vendor key (default: {default_company_key})"
+        }
       }
     },
     "error": {
@@ -118,7 +132,8 @@
     "abort": {
       "already_configured": "This account or local collector is already configured.",
       "hybrid_setup_expired": "Hybrid setup expired. Start the setup again.",
-      "reconfigure_cloud_in_options": "Cloud connection settings are managed from integration options."
+      "reconfigure_successful": "Reconfiguration was successful.",
+      "wrong_account": "This is a different DessMonitor account. Add it as a new integration instead."
     }
   },
   "options": {

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from unittest.mock import patch
+
 import pytest
 import voluptuous_serialize
 from homeassistant import config_entries
@@ -572,3 +574,97 @@ async def test_hybrid_validation_preserves_entered_collector_list(
     )
     assert defaults[CONF_LOCAL_POLL_INTERVAL] == "10"
     assert defaults[CONF_LOCAL_REDIRECT_CONFIRMED] is False
+
+
+def _cloud_entry(hass: HomeAssistant) -> MockConfigEntry:
+    """Add a cloud entry with a saved option, as users have after setup."""
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        data={
+            **BASE_INPUT,
+            CONF_UPDATE_INTERVAL: DEFAULT_UPDATE_INTERVAL,
+            CONF_CONNECTION_TYPE: CONNECTION_TYPE_CLOUD,
+        },
+        options={CONF_UPDATE_INTERVAL: 600},
+        unique_id="user@example.com",
+    )
+    entry.add_to_hass(hass)
+    return entry
+
+
+async def _start_reconfigure(hass: HomeAssistant, entry: MockConfigEntry) -> dict:
+    """Open HA's native reconfigure flow for one entry."""
+    return await hass.config_entries.flow.async_init(
+        DOMAIN,
+        context={
+            "source": config_entries.SOURCE_RECONFIGURE,
+            "entry_id": entry.entry_id,
+        },
+    )
+
+
+@pytest.mark.usefixtures("mock_validate_input", "mock_setup_entry")
+async def test_cloud_entry_can_log_in_again(
+    hass: HomeAssistant, hass_storage: dict
+) -> None:
+    """Reconfigure swaps API credentials and drops only the cached token."""
+    entry = _cloud_entry(hass)
+    token_key = f"{DOMAIN}_{entry.entry_id}_auth"
+    hass_storage[token_key] = {"version": 1, "data": {"token": "old"}}
+
+    result = await _start_reconfigure(hass, entry)
+    assert result["step_id"] == "reconfigure_cloud"
+    assert _form_default(result, CONF_USERNAME) == "user@example.com"
+
+    updated = await hass.config_entries.flow.async_configure(
+        result["flow_id"],
+        {CONF_USERNAME: "user@example.com", CONF_PASSWORD: "new-secret"},
+    )
+    await hass.async_block_till_done()
+
+    assert updated["type"] is FlowResultType.ABORT
+    assert updated["reason"] == "reconfigure_successful"
+    assert entry.data[CONF_PASSWORD] == "new-secret"
+    assert entry.data[CONF_COMPANY_KEY] == DEFAULT_COMPANY_KEY
+    assert entry.data[CONF_CONNECTION_TYPE] == CONNECTION_TYPE_CLOUD
+    assert entry.options == {CONF_UPDATE_INTERVAL: 600}
+    assert token_key not in hass_storage
+
+
+@pytest.mark.usefixtures("mock_validate_input", "mock_setup_entry")
+async def test_cloud_reconfigure_rejects_other_account(hass: HomeAssistant) -> None:
+    """A different username must be added as its own entry, not swapped in."""
+    entry = _cloud_entry(hass)
+    result = await _start_reconfigure(hass, entry)
+
+    aborted = await hass.config_entries.flow.async_configure(
+        result["flow_id"],
+        {CONF_USERNAME: "other@example.com", CONF_PASSWORD: "new-secret"},
+    )
+
+    assert aborted["type"] is FlowResultType.ABORT
+    assert aborted["reason"] == "wrong_account"
+    assert entry.data[CONF_PASSWORD] == "hunter2"
+
+
+@pytest.mark.usefixtures("mock_setup_entry")
+async def test_cloud_reconfigure_keeps_old_password_on_bad_login(
+    hass: HomeAssistant,
+) -> None:
+    """A rejected login shows the form again and saves nothing."""
+    from custom_components.dessmonitor.config_flow import InvalidAuth
+
+    entry = _cloud_entry(hass)
+    result = await _start_reconfigure(hass, entry)
+    with patch(
+        "custom_components.dessmonitor.config_flow.validate_input",
+        side_effect=InvalidAuth,
+    ):
+        retried = await hass.config_entries.flow.async_configure(
+            result["flow_id"],
+            {CONF_USERNAME: "user@example.com", CONF_PASSWORD: "wrong"},
+        )
+
+    assert retried["type"] is FlowResultType.FORM
+    assert retried["errors"] == {"base": "invalid_auth"}
+    assert entry.data[CONF_PASSWORD] == "hunter2"
