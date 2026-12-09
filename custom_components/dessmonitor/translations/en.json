@@ -35,14 +35,14 @@
           "local_collector_ips": "Collector LAN IP addresses",
           "local_poll_interval": "Local polling interval",
           "local_peer_ip": "Collector arrival address (Docker/NAT only)",
-          "local_expected_product_number": "Collector product number (required with an arrival address)",
+          "local_expected_product_number": "Collector product number (optional security check)",
           "local_redirect_confirmed": "Allow Home Assistant to request local data from these collectors"
         },
         "data_description": {
           "local_listen_ip": "The fixed IPv4 address on this machine that the collector can reach.",
           "local_collector_ips": "Enter one or more fixed private addresses separated by commas, spaces, or new lines. Each connection is pinned to its exact address.",
           "local_poll_interval": "How often to read local inverter telemetry. Five seconds is recommended and is independent of the cloud API interval.",
-          "local_peer_ip": "Leave empty unless the log shows a rejected collector connection from another address, for example the Docker network gateway when Home Assistant runs on a bridge network. Home Assistant then accepts the collector from this address and still sends the callback request to the collector IP. Requires the collector product number and works with one collector only.",
+          "local_peer_ip": "Leave empty unless the log shows a rejected collector connection from another address, for example the Docker network gateway when Home Assistant runs on a bridge network. Home Assistant then accepts the collector from this address (any IPv4, public ones included) and still sends the callback request to the collector IP. Works with one collector only. Behind such a proxy every connection arrives from this address, so also setting the collector product number is recommended.",
           "local_expected_product_number": "When set, a collector reporting a different product number is rejected. It is the collector PN shown in the DessMonitor app and in this integration's device names.",
           "local_redirect_confirmed": "Home Assistant sends UDP to the listed collectors on port 58899. Each collector must be allowed to connect back to Home Assistant on TCP port 8899. Check host and VLAN firewalls, allow only the configured private addresses, and do not expose either port to the internet. API fallback remains enabled."
         }
@@ -105,7 +105,7 @@
           "local_listen_ip": "The fixed IPv4 address on this machine that the collector can reach.",
           "local_collector_ip": "The collector is pinned to this exact IPv4 address; other hosts are rejected.",
           "local_expected_product_number": "When set, a collector reporting a different product number is rejected.",
-          "local_peer_ip": "Leave empty unless the log shows a rejected collector connection from another address, for example the Docker network gateway when Home Assistant runs on a bridge network. Home Assistant then accepts the collector from this address and still sends the callback request to the collector IP. Requires the collector product number and works with one collector only.",
+          "local_peer_ip": "Leave empty unless the log shows a rejected collector connection from another address, for example the Docker network gateway when Home Assistant runs on a bridge network. Home Assistant then accepts the collector from this address (any IPv4, public ones included) and still sends the callback request to the collector IP. Works with one collector only. Behind such a proxy every connection arrives from this address, so also setting the collector product number is recommended.",
           "local_tcp_port": "The collector connects here; the default is 8899.",
           "local_udp_port": "Target port for the redirect command; the default is 58899.",
           "local_device_code": "Enter the cloud devcode only when automatic read-only probing does not find the inverter.",
@@ -150,7 +150,7 @@
       "invalid_ip_list": "Enter between 1 and 16 private collector IPv4 addresses separated by commas, spaces, or new lines.",
       "collector_is_home_assistant": "The collector address must be different from the Home Assistant address.",
       "redirect_not_confirmed": "Confirm that Home Assistant may request a callback from this collector.",
-      "peer_ip_needs_product_number": "Enter the collector product number as well. Behind NAT every connection arrives from the same address, so the product number is what identifies your collector.",
+      "invalid_peer_ip": "Enter an IPv4 address, such as the one in the rejected-connection warning.",
       "peer_ip_needs_one_collector": "An arrival address works with a single collector only, because every collector behind the same NAT arrives from the same address.",
       "unknown": "Unexpected error occurred. Please try again."
     },
@@ -183,14 +183,14 @@
           "local_collector_ips": "Collector LAN IP addresses",
           "local_poll_interval": "Local polling interval",
           "local_peer_ip": "Collector arrival address (Docker/NAT only)",
-          "local_expected_product_number": "Collector product number (required with an arrival address)",
+          "local_expected_product_number": "Collector product number (optional security check)",
           "local_redirect_confirmed": "Allow Home Assistant to request local data from these collectors"
         },
         "data_description": {
           "local_listen_ip": "The fixed IPv4 address on this machine that the collector can reach.",
           "local_collector_ips": "Enter one or more fixed private addresses separated by commas, spaces, or new lines. Each connection is pinned to its exact address.",
           "local_poll_interval": "How often to read local inverter telemetry. Five seconds is recommended and is independent of the cloud API interval.",
-          "local_peer_ip": "Leave empty unless the log shows a rejected collector connection from another address, for example the Docker network gateway when Home Assistant runs on a bridge network. Home Assistant then accepts the collector from this address and still sends the callback request to the collector IP. Requires the collector product number and works with one collector only.",
+          "local_peer_ip": "Leave empty unless the log shows a rejected collector connection from another address, for example the Docker network gateway when Home Assistant runs on a bridge network. Home Assistant then accepts the collector from this address (any IPv4, public ones included) and still sends the callback request to the collector IP. Works with one collector only. Behind such a proxy every connection arrives from this address, so also setting the collector product number is recommended.",
           "local_expected_product_number": "When set, a collector reporting a different product number is rejected. It is the collector PN shown in the DessMonitor app and in this integration's device names.",
           "local_redirect_confirmed": "Home Assistant sends UDP to the listed collectors on port 58899. Each collector must be allowed to connect back to Home Assistant on TCP port 8899. Check host and VLAN firewalls, allow only the configured private addresses, and do not expose either port to the internet. API fallback remains enabled."
         }
@@ -211,7 +211,7 @@
       "invalid_ip_list": "Enter between 1 and 16 private collector IPv4 addresses separated by commas, spaces, or new lines.",
       "collector_is_home_assistant": "The collector address must be different from the Home Assistant address.",
       "redirect_not_confirmed": "Confirm that Home Assistant may request a callback from this collector.",
-      "peer_ip_needs_product_number": "Enter the collector product number as well. Behind NAT every connection arrives from the same address, so the product number is what identifies your collector.",
+      "invalid_peer_ip": "Enter an IPv4 address, such as the one in the rejected-connection warning.",
       "peer_ip_needs_one_collector": "An arrival address works with a single collector only, because every collector behind the same NAT arrives from the same address."
     }
   }

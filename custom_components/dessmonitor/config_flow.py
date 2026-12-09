@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import logging
-from ipaddress import ip_address
+from ipaddress import IPv4Address, ip_address
 from typing import Any
 
 import voluptuous as vol
@@ -166,22 +166,20 @@ def _validate_local_ipv4(value: str) -> str:
 
 
 def _normalize_arrival(
-    user_input: dict[str, Any], product_number: str, collector_count: int
+    user_input: dict[str, Any], collector_count: int
 ) -> tuple[str, dict[str, str]]:
-    """Validate the optional NAT arrival address and the checks it needs."""
+    """Validate the optional NAT arrival address: any IPv4, one collector."""
     raw = str(user_input.get(CONF_LOCAL_PEER_IP, "")).strip()
     if not raw:
         return "", {}
     try:
-        peer_ip = _validate_local_ipv4(raw)
-    except InvalidLocalAddress:
-        return "", {CONF_LOCAL_PEER_IP: "invalid_ip"}
+        peer_ip = str(IPv4Address(raw))
+    except ValueError:
+        return "", {CONF_LOCAL_PEER_IP: "invalid_peer_ip"}
     if collector_count > 1:
-        # Every collector behind the same NAT arrives from this one address.
+        # Connections are routed by source address, and every collector behind
+        # the same NAT arrives from this one address.
         return "", {CONF_LOCAL_PEER_IP: "peer_ip_needs_one_collector"}
-    if not product_number:
-        # Behind NAT the address no longer identifies the collector.
-        return "", {CONF_LOCAL_EXPECTED_PN: "peer_ip_needs_product_number"}
     return peer_ip, {}
 
 
@@ -209,9 +207,7 @@ def _normalize_local_input(
     normalized[CONF_LOCAL_EXPECTED_PN] = str(
         user_input.get(CONF_LOCAL_EXPECTED_PN, "")
     ).strip()
-    normalized[CONF_LOCAL_PEER_IP], arrival_errors = _normalize_arrival(
-        user_input, normalized[CONF_LOCAL_EXPECTED_PN], 1
-    )
+    normalized[CONF_LOCAL_PEER_IP], arrival_errors = _normalize_arrival(user_input, 1)
     errors.update(arrival_errors)
     normalized[CONF_LOCAL_TCP_PORT] = user_input.get(
         CONF_LOCAL_TCP_PORT, DEFAULT_LOCAL_TCP_PORT
@@ -274,9 +270,7 @@ def _normalize_hybrid_local_input(
     if not user_input.get(CONF_LOCAL_REDIRECT_CONFIRMED):
         errors[CONF_LOCAL_REDIRECT_CONFIRMED] = "redirect_not_confirmed"
     product_number = str(user_input.get(CONF_LOCAL_EXPECTED_PN, "")).strip()
-    peer_ip, arrival_errors = _normalize_arrival(
-        user_input, product_number, len(collector_ips)
-    )
+    peer_ip, arrival_errors = _normalize_arrival(user_input, len(collector_ips))
     errors.update(arrival_errors)
 
     options = {

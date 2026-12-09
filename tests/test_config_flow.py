@@ -602,14 +602,15 @@ async def test_hybrid_options_store_nat_arrival_address(hass: HomeAssistant) -> 
         {
             CONF_LOCAL_LISTEN_IP: "192.168.100.100",
             CONF_LOCAL_COLLECTOR_IPS: "192.168.100.154",
-            CONF_LOCAL_PEER_IP: " 172.20.0.1 ",
+            CONF_LOCAL_PEER_IP: " 172.69.69.1 ",
             CONF_LOCAL_EXPECTED_PN: " E50000254944442369 ",
             CONF_LOCAL_REDIRECT_CONFIRMED: True,
         },
     )
     assert created["type"] is FlowResultType.CREATE_ENTRY
     assert created["data"][CONF_LOCAL_COLLECTOR_IPS] == ["192.168.100.154"]
-    assert created["data"][CONF_LOCAL_PEER_IP] == "172.20.0.1"
+    # A Docker network on a public range is the user's call, not a validation error.
+    assert created["data"][CONF_LOCAL_PEER_IP] == "172.69.69.1"
     assert created["data"][CONF_LOCAL_EXPECTED_PN] == "E50000254944442369"
 
 
@@ -618,23 +619,13 @@ async def test_hybrid_options_store_nat_arrival_address(hass: HomeAssistant) -> 
     ("collectors", "peer_ip", "product_number", "errors"),
     [
         (
-            "192.168.100.154",
-            "172.20.0.1",
-            "",
-            {CONF_LOCAL_EXPECTED_PN: "peer_ip_needs_product_number"},
-        ),
-        (
             "192.168.100.154 192.168.100.155",
             "172.20.0.1",
             "E50000254944442369",
             {CONF_LOCAL_PEER_IP: "peer_ip_needs_one_collector"},
         ),
-        (
-            "192.168.100.154",
-            "172.69.69.1",
-            "E50000254944442369",
-            {CONF_LOCAL_PEER_IP: "invalid_ip"},
-        ),
+        ("192.168.100.154", "docker-gateway", "", {CONF_LOCAL_PEER_IP: "invalid_peer_ip"}),
+        ("192.168.100.154", "fd00::1", "", {CONF_LOCAL_PEER_IP: "invalid_peer_ip"}),
     ],
 )
 async def test_hybrid_options_guard_nat_arrival_address(
@@ -644,7 +635,7 @@ async def test_hybrid_options_guard_nat_arrival_address(
     product_number: str,
     errors: dict[str, str],
 ) -> None:
-    """The address alone cannot identify a collector behind NAT."""
+    """Only input the router cannot use is refused."""
     local_form = await _hybrid_options_form(hass)
     retried = await hass.config_entries.options.async_configure(
         local_form["flow_id"],
@@ -665,7 +656,7 @@ async def test_hybrid_options_guard_nat_arrival_address(
 async def test_local_advanced_flow_stores_nat_arrival_address(
     hass: HomeAssistant,
 ) -> None:
-    """Local-only entries accept the same arrival address with a product number."""
+    """Local-only entries accept the arrival address; the product number stays optional."""
     result = await _start_local_flow(hass, advanced=True)
     created = await hass.config_entries.flow.async_configure(
         result["flow_id"],
@@ -673,13 +664,13 @@ async def test_local_advanced_flow_stores_nat_arrival_address(
             CONF_LOCAL_LISTEN_IP: "192.168.100.100",
             CONF_LOCAL_COLLECTOR_IP: "192.168.100.154",
             CONF_LOCAL_PEER_IP: "172.20.0.1",
-            CONF_LOCAL_EXPECTED_PN: "E50000254944442369",
             CONF_LOCAL_REDIRECT_CONFIRMED: True,
         },
     )
     assert created["type"] is FlowResultType.CREATE_ENTRY
     assert created["data"][CONF_LOCAL_COLLECTOR_IP] == "192.168.100.154"
     assert created["data"][CONF_LOCAL_PEER_IP] == "172.20.0.1"
+    assert created["data"][CONF_LOCAL_EXPECTED_PN] == ""
 
 
 def _cloud_entry(hass: HomeAssistant) -> MockConfigEntry:

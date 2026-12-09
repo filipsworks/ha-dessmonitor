@@ -62,16 +62,13 @@ Two things behave differently on a bridge network:
   userland proxy). The rejection warning names the address that actually
   arrived. Either fix the mapping so the collector's own address reaches the
   container, or enter the logged address as the **Collector arrival address**
-  together with the **Collector product number** (shown as the collector PN in
-  the DessMonitor app and in this integration's device names). The callback
-  request still goes to the collector IP. Behind such a proxy every connection
-  arrives from the same address, so the product number is what identifies the
-  collector, the field works with one collector only, and the host firewall
-  should allow TCP `8899` only from the collector, which it still sees by its
-  real address. The arrival address must be private like every other address
-  here: if your Docker network uses a public range (for example
-  `172.69.0.0/16`, which belongs to Cloudflare), move it to a private one such
-  as `172.20.0.0/16` first.
+  (any IPv4, public ranges included). The callback request still goes to the
+  collector IP. The field works with one collector only, because connections
+  are routed by source address. Behind such a proxy every connection arrives
+  from the same address, so also set the **Collector product number** (shown as
+  the collector PN in the DessMonitor app and in this integration's device
+  names) and allow TCP `8899` on the host firewall only from the collector,
+  which the host still sees by its real address.
 
 TCP `8899` must be allowed through the Home Assistant host firewall as well as
 any firewall between VLANs. No internet port forwarding is needed. Restrict

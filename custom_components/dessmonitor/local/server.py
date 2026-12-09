@@ -238,7 +238,8 @@ class CollectorServer:
         if heartbeat_interval <= 0 or request_timeout <= 0:
             raise ValueError("collector timeouts must be positive")
         self.port = port
-        self.allowed_peer_ip = normalize_local_ipv4(allowed_peer_ip)
+        # Any IPv4: it is only matched against incoming connections, never contacted.
+        self.allowed_peer_ip = str(ipaddress.IPv4Address(allowed_peer_ip.strip()))
         self.expected_product_number = expected_product_number.strip()
         self.heartbeat_interval = heartbeat_interval
         self.request_timeout = request_timeout

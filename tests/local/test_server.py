@@ -285,3 +285,11 @@ async def test_assigned_listen_address_is_bound_as_configured() -> None:
         assert server._listener.server.sockets[0].getsockname()[0] == "127.0.0.1"
     finally:
         await server.stop()
+
+
+def test_peer_pin_accepts_any_ipv4_but_rejects_garbage() -> None:
+    """The pin is only compared with incoming sources, so any IPv4 may be set."""
+    server = CollectorServer(host="127.0.0.1", port=0, allowed_peer_ip=" 172.69.69.1 ")
+    assert server.allowed_peer_ip == "172.69.69.1"
+    with pytest.raises(ValueError):
+        CollectorServer(host="127.0.0.1", port=0, allowed_peer_ip="docker-gateway")
