@@ -117,6 +117,13 @@ port, product-number identity pin, or device-code hint.
 - PI17/PI18 ASCII telemetry, with strict length, escaping, and CRC validation.
 - Standard SMG-family Modbus RTU telemetry, including cloud family devcode
   `2376`, with strict function-03, route, byte-count, and CRC validation.
+- Sandi/Anenji Modbus RTU telemetry on the November 2024 register map
+  (protocol 3-6 in register 184, cloud family devcode `6544`, e.g. ANJ-HHS),
+  with the same validation. These units also pass the SMG checks, so this
+  driver is tried first and claims only a route whose register 184 reads 3-6.
+  Values use the titles devcode `6544` maps cloud data to, so hybrid mode
+  updates the existing entities. Settings (output and charger priority, output
+  voltage) and energy counters are read every sixth poll.
 
 Device detection is bounded and uses read queries only. Unsupported firmware
 fails closed instead of guessing register layouts. Local write frame builders

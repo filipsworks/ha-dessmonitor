@@ -14,6 +14,12 @@ from typing import Any, Protocol
 from .discovery import DiscoveryError, discover_p17, query_p17
 from .profile import CommandNotSupported
 from .protocol import ProtocolError
+from .sandi import (
+    SANDI_CLOUD_DEVICE_CODE,
+    SANDI_PROTOCOL,
+    discover_sandi,
+    poll_sandi,
+)
 from .smg import (
     SMG_CLOUD_DEVICE_CODE,
     SMG_PROTOCOL,
@@ -81,10 +87,10 @@ class P17Driver:
         reported_device_code: int,
         max_address: int,
     ) -> tuple[LocalDevice, ...]:
-        # 2376 and tunnel code 1 are SMG hints, not P17 tunnel codes.
+        # 2376, 6544 and tunnel code 1 are Modbus hints, not P17 tunnel codes.
         p17_configured = (
             0
-            if configured_device_code in (1, SMG_CLOUD_DEVICE_CODE)
+            if configured_device_code in _MODBUS_HINT_CODES
             else configured_device_code
         )
         p17_reported = 0 if reported_device_code == 1 else reported_device_code
@@ -211,7 +217,67 @@ class SmgModbusDriver:
         )
 
 
-DRIVERS: tuple[ReadOnlyLocalDriver, ...] = (P17Driver(), SmgModbusDriver())
+class SandiModbusDriver:
+    """Read-only driver for the 2024 Sandi/Anenji Modbus map (devcode 6544)."""
+
+    key = SANDI_PROTOCOL
+
+    async def discover(
+        self,
+        send: SendCommand,
+        *,
+        collector_product_number: str,
+        configured_device_code: int,
+        reported_device_code: int,
+        max_address: int,
+    ) -> tuple[LocalDevice, ...]:
+        discovered = await discover_sandi(
+            send,
+            collector_product_number=collector_product_number,
+            configured_device_code=configured_device_code,
+            reported_device_code=reported_device_code,
+            max_address=max_address,
+        )
+        devices = []
+        for item in discovered:
+            device = LocalDevice(
+                driver_key=self.key,
+                transport_device_code=item.route.device_code,
+                collector_address=item.route.collector_address,
+                device_address=item.route.slave_address,
+                entity_device_code=SANDI_CLOUD_DEVICE_CODE,
+                serial=item.serial,
+                model=f"Sandi / Modbus (protocol {item.layout_code})",
+                firmware="",
+                metadata={"protocol": self.key, "layout_code": item.layout_code},
+            )
+            device.values.update(await self.poll(send, device, cycle=0))
+            devices.append(device)
+        return tuple(devices)
+
+    async def poll(
+        self, send: SendCommand, device: LocalDevice, *, cycle: int
+    ) -> dict[str, Any]:
+        return await poll_sandi(
+            send,
+            SmgRoute(
+                device.transport_device_code,
+                device.collector_address,
+                device.device_address,
+            ),
+            include_slow=cycle % 6 == 0,
+        )
+
+
+_MODBUS_HINT_CODES = (1, SMG_CLOUD_DEVICE_CODE, SANDI_CLOUD_DEVICE_CODE)
+
+# Sandi must come before SMG: the SMG checks also pass on the Sandi map, but
+# decode the wrong addresses. The Sandi driver gives up on any other map.
+DRIVERS: tuple[ReadOnlyLocalDriver, ...] = (
+    P17Driver(),
+    SandiModbusDriver(),
+    SmgModbusDriver(),
+)
 
 
 async def discover_supported_devices(
@@ -225,10 +291,10 @@ async def discover_supported_devices(
     """Try a bounded driver order and return the first verified protocol."""
     drivers = list(DRIVERS)
     if (
-        configured_device_code in (1, SMG_CLOUD_DEVICE_CODE)
+        configured_device_code in _MODBUS_HINT_CODES
         or reported_device_code in SMG_REPORTED_COLLECTOR_CODES
     ):
-        drivers.reverse()
+        drivers.append(drivers.pop(0))  # Modbus hint: try P17 last
 
     failures: list[str] = []
     for driver in drivers:

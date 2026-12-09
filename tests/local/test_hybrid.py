@@ -132,6 +132,37 @@ def test_partial_local_availability_falls_back_per_collector() -> None:
     assert second["Grid voltage"] == 229
 
 
+def test_sandi_local_titles_replace_mapped_6544_cloud_points() -> None:
+    """Local values take the place of the 6544 cloud points they map onto."""
+    cloud = {
+        "92B32602102734": {
+            "collector": {"pn": "COLLECTOR-1"},
+            "device": {"devcode": 6544, "devaddr": 1, "alias": "Inverter"},
+            "data": [
+                {"title": "INV Module Termperature", "val": 20, "unit": "°C"},
+                {"title": "Total PV Charging Current", "val": 1.0, "unit": "A"},
+                {"title": "Current charging priority", "val": "SOF", "unit": ""},
+            ],
+        }
+    }
+    local = {
+        "92B32602102734": {
+            "collector": {"pn": "COLLECTOR-1"},
+            "device": {"devcode": 6544, "devaddr": 1},
+            "data": [
+                {"title": "Inverter Temperature", "val": 28, "unit": "°C"},
+                {"title": "PV Charging Current", "val": 22.2, "unit": "A"},
+                {"title": "Charger Source Priority", "val": "OSO", "unit": ""},
+            ],
+        }
+    }
+
+    merged = merge_cloud_and_local(cloud, local, local_available=True)
+    points = merged["92B32602102734"]["data"]
+
+    assert [point["val"] for point in points] == [28, 22.2, "OSO", "Local"]
+
+
 def _hybrid_coordinator(hass: HomeAssistant) -> DessMonitorHybridCoordinator:
     """Create a hybrid coordinator without opening sockets."""
     api = MagicMock()

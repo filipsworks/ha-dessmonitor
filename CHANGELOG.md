@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- Local mode reads Sandi/Anenji inverters on the November 2024 Modbus map (protocol 3-6 in register 184, cloud devcode 6544). These units were detected as SMG before and showed zeros for battery, charge level and PV values. Local values use the titles devcode 6544 maps cloud data to, so hybrid mode updates the existing entities, and local titles may now match a sensor's display name as well as its key.
+
 ## [2.3.0] - 2026-08-31
 
 ### Added

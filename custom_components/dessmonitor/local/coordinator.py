@@ -284,21 +284,31 @@ class DessMonitorLocalCoordinator(DataUpdateCoordinator):
         return result
 
 
+def _sensor_config(title: str) -> dict[str, Any] | None:
+    """Find the entity definition for a local title the way the sensor platform does.
+
+    Exact key, then key or friendly name ignoring case, so a driver can use the
+    title a devcode maps cloud data to (e.g. "Inverter Temperature").
+    """
+    config = SENSOR_TYPES.get(title)
+    if isinstance(config, dict):
+        return config
+    normalized = title.strip().lower()
+    for key, candidate in SENSOR_TYPES.items():
+        if not isinstance(candidate, dict):
+            continue
+        name = str(candidate.get("name", ""))
+        if normalized in (key.strip().lower(), name.strip().lower()):
+            return candidate
+    return None
+
+
 def _is_supported_sensor_title(title: str) -> bool:
     """Return whether an existing entity definition can represent a local value."""
-    if title in SENSOR_TYPES:
-        return True
-    normalized = title.strip().lower()
-    return any(key.strip().lower() == normalized for key in SENSOR_TYPES)
+    return _sensor_config(title) is not None
 
 
 def _sensor_unit(title: str) -> str:
     """Return the existing canonical unit without duplicating HA metadata."""
-    config = SENSOR_TYPES.get(title)
-    if isinstance(config, dict):
-        return str(config.get("unit", ""))
-    normalized = title.strip().lower()
-    for key, candidate in SENSOR_TYPES.items():
-        if key.strip().lower() == normalized and isinstance(candidate, dict):
-            return str(candidate.get("unit", ""))
-    return ""
+    config = _sensor_config(title)
+    return str(config.get("unit", "")) if config else ""

@@ -232,6 +232,36 @@ class SimulatedSmgCollector:
         return build_read_holding_response(slave, values)
 
 
+class SimulatedSandiCollector(SimulatedSmgCollector):
+    """EyeBond collector exposing one inverter on the 2024 Sandi map."""
+
+    @staticmethod
+    def _response(slave: int, function: int, register: int, count: int) -> bytes:
+        assert function == 3, "local Sandi mode sent a non-read command"
+        if slave != 1:
+            return b""
+        blocks = {
+            184: [4],
+            201: [3, 0, 0, 0, 0, 0, 0],
+            226: [0, 5001, 0, 0, 0, 28],
+            252: [11, 5001, 193, 253, 2],
+            277: [521, 238, 1239, 79, 18],
+            302: [1542, 1203, 222, 18],
+        }
+        if register == 186:
+            raw = b"92B32602102734".ljust(count * 2, b"\x00")
+            values = [
+                int.from_bytes(raw[index : index + 2], "big")
+                for index in range(0, count * 2, 2)
+            ]
+        elif register in blocks:
+            values = blocks[register]
+        else:
+            return b""
+        assert len(values) == count
+        return build_read_holding_response(slave, values)
+
+
 async def _wait_until(predicate, timeout: float = 3.0) -> None:
     """Wait for an asynchronous state transition without fixed sleeps."""
     async with asyncio.timeout(timeout):
@@ -318,6 +348,44 @@ async def test_local_coordinator_auto_detects_read_only_smg(
         assert values["Output Active Power"] == 1180
         assert values["State of Charge"] == 82
         assert values["Battery Current"] == -7.6
+        assert {request[1] for request in collector.requests} == {3}
+    finally:
+        await collector.stop()
+        await coordinator.async_shutdown()
+
+
+async def test_local_coordinator_maps_sandi_onto_devcode_6544_entities(
+    hass: HomeAssistant,
+) -> None:
+    """A 2024-map collector reports under 6544 with the cloud's mapped titles."""
+    coordinator = DessMonitorLocalCoordinator(
+        hass,
+        {
+            CONF_LOCAL_LISTEN_IP: "127.0.0.1",
+            CONF_LOCAL_COLLECTOR_IP: "127.0.0.1",
+            CONF_LOCAL_TCP_PORT: 0,
+            CONF_LOCAL_UDP_PORT: 9,
+            CONF_LOCAL_DEVICE_CODE: 0,
+            CONF_LOCAL_POLL_INTERVAL: 2,
+        },
+    )
+    await coordinator.async_setup()
+    collector = SimulatedSandiCollector(coordinator._server.listening_port)
+    try:
+        await collector.start()
+        await _wait_until(lambda: bool(coordinator.data))
+
+        payload = coordinator.data["92B32602102734"]
+        assert payload["device"]["devcode"] == 6544
+        assert payload["device"]["local_protocol"] == "sandi_modbus"
+        points = {point["title"]: point for point in payload["data"]}
+        assert points["Battery Voltage"]["val"] == 52.1
+        assert points["SOC"]["val"] == 79
+        # Friendly-name titles (what 6544 maps cloud data to) survive the filter.
+        assert points["Inverter Temperature"]["val"] == 28
+        assert points["Inverter Temperature"]["unit"] == "°C"
+        assert points["DC Module Temperature"]["val"] == 18
+        assert points["PV Charging Current"]["val"] == 22.2
         assert {request[1] for request in collector.requests} == {3}
     finally:
         await collector.stop()

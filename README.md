@@ -73,8 +73,8 @@ skip account credentials entirely.
 - Energy Dashboard integration for production/consumption tracking
 - Smart device naming with collector part numbers for easy identification
 
-Local mode supports strict PI17/PI18 and standard SMG/Modbus telemetry without
-adding local write controls. Existing cloud users can enable preferred-local
+Local mode supports strict PI17/PI18, standard SMG/Modbus and Sandi/Anenji
+2024 Modbus (devcode 6544) telemetry without adding local write controls. Existing cloud users can enable preferred-local
 telemetry without changing entity IDs or losing recorder history. See the
 [local and hybrid setup guide](docs/LOCAL_MODE.md) for networking, security,
 supported hardware, firewall directions, and the sanitized compatibility
