@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Optional collector arrival address for local and preferred-local mode. When Docker or another proxy rewrites the collector's source address (the log shows "Rejected local collector connection from unconfigured peer" with a gateway address), Home Assistant can accept the collector from that address while still sending the callback request to the collector IP. It requires the collector product number and a single collector, because the address alone no longer identifies the collector. The preferred-local form now also offers the product-number check, and the guided setup's preferred-local step and the options flow's errors have English strings.
 - Local mode reads Sandi/Anenji inverters on the November 2024 Modbus map (protocol 3-6 in register 184, cloud devcode 6544). These units were detected as SMG before and showed zeros for battery, charge level and PV values. Local values use the titles devcode 6544 maps cloud data to, so hybrid mode updates the existing entities, and local titles may now match a sensor's display name as well as its key.
 
 ## [2.3.0] - 2026-08-31

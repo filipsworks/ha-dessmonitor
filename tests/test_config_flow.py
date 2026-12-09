@@ -21,6 +21,7 @@ from custom_components.dessmonitor.const import (
     CONF_LOCAL_EXPECTED_PN,
     CONF_LOCAL_LISTEN_IP,
     CONF_LOCAL_MODE,
+    CONF_LOCAL_PEER_IP,
     CONF_LOCAL_POLL_INTERVAL,
     CONF_LOCAL_REDIRECT_CONFIRMED,
     CONF_LOCAL_TCP_PORT,
@@ -574,6 +575,111 @@ async def test_hybrid_validation_preserves_entered_collector_list(
     )
     assert defaults[CONF_LOCAL_POLL_INTERVAL] == "10"
     assert defaults[CONF_LOCAL_REDIRECT_CONFIRMED] is False
+
+
+async def _hybrid_options_form(hass: HomeAssistant) -> dict:
+    """Open the preferred-local options form of a cloud entry."""
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        data={**BASE_INPUT, CONF_UPDATE_INTERVAL: DEFAULT_UPDATE_INTERVAL},
+        options={},
+        unique_id="user@example.com",
+    )
+    entry.add_to_hass(hass)
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+    return await hass.config_entries.options.async_configure(
+        result["flow_id"],
+        {CONF_UPDATE_INTERVAL: 300, CONF_LOCAL_MODE: LOCAL_MODE_PREFER_LOCAL},
+    )
+
+
+@pytest.mark.usefixtures("mock_setup_entry")
+async def test_hybrid_options_store_nat_arrival_address(hass: HomeAssistant) -> None:
+    """Behind a Docker bridge the collector arrives from the gateway address."""
+    local_form = await _hybrid_options_form(hass)
+    created = await hass.config_entries.options.async_configure(
+        local_form["flow_id"],
+        {
+            CONF_LOCAL_LISTEN_IP: "192.168.100.100",
+            CONF_LOCAL_COLLECTOR_IPS: "192.168.100.154",
+            CONF_LOCAL_PEER_IP: " 172.20.0.1 ",
+            CONF_LOCAL_EXPECTED_PN: " E50000254944442369 ",
+            CONF_LOCAL_REDIRECT_CONFIRMED: True,
+        },
+    )
+    assert created["type"] is FlowResultType.CREATE_ENTRY
+    assert created["data"][CONF_LOCAL_COLLECTOR_IPS] == ["192.168.100.154"]
+    assert created["data"][CONF_LOCAL_PEER_IP] == "172.20.0.1"
+    assert created["data"][CONF_LOCAL_EXPECTED_PN] == "E50000254944442369"
+
+
+@pytest.mark.usefixtures("mock_setup_entry")
+@pytest.mark.parametrize(
+    ("collectors", "peer_ip", "product_number", "errors"),
+    [
+        (
+            "192.168.100.154",
+            "172.20.0.1",
+            "",
+            {CONF_LOCAL_EXPECTED_PN: "peer_ip_needs_product_number"},
+        ),
+        (
+            "192.168.100.154 192.168.100.155",
+            "172.20.0.1",
+            "E50000254944442369",
+            {CONF_LOCAL_PEER_IP: "peer_ip_needs_one_collector"},
+        ),
+        (
+            "192.168.100.154",
+            "172.69.69.1",
+            "E50000254944442369",
+            {CONF_LOCAL_PEER_IP: "invalid_ip"},
+        ),
+    ],
+)
+async def test_hybrid_options_guard_nat_arrival_address(
+    hass: HomeAssistant,
+    collectors: str,
+    peer_ip: str,
+    product_number: str,
+    errors: dict[str, str],
+) -> None:
+    """The address alone cannot identify a collector behind NAT."""
+    local_form = await _hybrid_options_form(hass)
+    retried = await hass.config_entries.options.async_configure(
+        local_form["flow_id"],
+        {
+            CONF_LOCAL_LISTEN_IP: "192.168.100.100",
+            CONF_LOCAL_COLLECTOR_IPS: collectors,
+            CONF_LOCAL_PEER_IP: peer_ip,
+            CONF_LOCAL_EXPECTED_PN: product_number,
+            CONF_LOCAL_REDIRECT_CONFIRMED: True,
+        },
+    )
+    assert retried["type"] is FlowResultType.FORM
+    assert retried["errors"] == errors
+    assert retried["data_schema"]({})[CONF_LOCAL_PEER_IP] == peer_ip
+
+
+@pytest.mark.usefixtures("mock_setup_entry")
+async def test_local_advanced_flow_stores_nat_arrival_address(
+    hass: HomeAssistant,
+) -> None:
+    """Local-only entries accept the same arrival address with a product number."""
+    result = await _start_local_flow(hass, advanced=True)
+    created = await hass.config_entries.flow.async_configure(
+        result["flow_id"],
+        {
+            CONF_LOCAL_LISTEN_IP: "192.168.100.100",
+            CONF_LOCAL_COLLECTOR_IP: "192.168.100.154",
+            CONF_LOCAL_PEER_IP: "172.20.0.1",
+            CONF_LOCAL_EXPECTED_PN: "E50000254944442369",
+            CONF_LOCAL_REDIRECT_CONFIRMED: True,
+        },
+    )
+    assert created["type"] is FlowResultType.CREATE_ENTRY
+    assert created["data"][CONF_LOCAL_COLLECTOR_IP] == "192.168.100.154"
+    assert created["data"][CONF_LOCAL_PEER_IP] == "172.20.0.1"
 
 
 def _cloud_entry(hass: HomeAssistant) -> MockConfigEntry:

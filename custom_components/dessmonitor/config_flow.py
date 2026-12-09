@@ -30,6 +30,7 @@ from .const import (
     CONF_LOCAL_EXPECTED_PN,
     CONF_LOCAL_LISTEN_IP,
     CONF_LOCAL_MODE,
+    CONF_LOCAL_PEER_IP,
     CONF_LOCAL_POLL_INTERVAL,
     CONF_LOCAL_REDIRECT_CONFIRMED,
     CONF_LOCAL_TCP_PORT,
@@ -126,6 +127,10 @@ def _local_schema(
                     default=current.get(CONF_LOCAL_EXPECTED_PN, ""),
                 ): vol.All(str, vol.Length(max=64)),
                 vol.Optional(
+                    CONF_LOCAL_PEER_IP,
+                    default=current.get(CONF_LOCAL_PEER_IP, ""),
+                ): str,
+                vol.Optional(
                     CONF_LOCAL_TCP_PORT,
                     default=current.get(CONF_LOCAL_TCP_PORT, DEFAULT_LOCAL_TCP_PORT),
                 ): vol.All(vol.Coerce(int), vol.Range(min=1, max=65535)),
@@ -160,6 +165,26 @@ def _validate_local_ipv4(value: str) -> str:
         raise InvalidLocalAddress from err
 
 
+def _normalize_arrival(
+    user_input: dict[str, Any], product_number: str, collector_count: int
+) -> tuple[str, dict[str, str]]:
+    """Validate the optional NAT arrival address and the checks it needs."""
+    raw = str(user_input.get(CONF_LOCAL_PEER_IP, "")).strip()
+    if not raw:
+        return "", {}
+    try:
+        peer_ip = _validate_local_ipv4(raw)
+    except InvalidLocalAddress:
+        return "", {CONF_LOCAL_PEER_IP: "invalid_ip"}
+    if collector_count > 1:
+        # Every collector behind the same NAT arrives from this one address.
+        return "", {CONF_LOCAL_PEER_IP: "peer_ip_needs_one_collector"}
+    if not product_number:
+        # Behind NAT the address no longer identifies the collector.
+        return "", {CONF_LOCAL_EXPECTED_PN: "peer_ip_needs_product_number"}
+    return peer_ip, {}
+
+
 def _normalize_local_input(
     user_input: dict[str, Any],
 ) -> tuple[dict[str, Any], dict[str, str]]:
@@ -184,6 +209,10 @@ def _normalize_local_input(
     normalized[CONF_LOCAL_EXPECTED_PN] = str(
         user_input.get(CONF_LOCAL_EXPECTED_PN, "")
     ).strip()
+    normalized[CONF_LOCAL_PEER_IP], arrival_errors = _normalize_arrival(
+        user_input, normalized[CONF_LOCAL_EXPECTED_PN], 1
+    )
+    errors.update(arrival_errors)
     normalized[CONF_LOCAL_TCP_PORT] = user_input.get(
         CONF_LOCAL_TCP_PORT, DEFAULT_LOCAL_TCP_PORT
     )
@@ -244,6 +273,11 @@ def _normalize_hybrid_local_input(
         collector_ips = []
     if not user_input.get(CONF_LOCAL_REDIRECT_CONFIRMED):
         errors[CONF_LOCAL_REDIRECT_CONFIRMED] = "redirect_not_confirmed"
+    product_number = str(user_input.get(CONF_LOCAL_EXPECTED_PN, "")).strip()
+    peer_ip, arrival_errors = _normalize_arrival(
+        user_input, product_number, len(collector_ips)
+    )
+    errors.update(arrival_errors)
 
     options = {
         CONF_LOCAL_LISTEN_IP: listen_ip,
@@ -261,7 +295,8 @@ def _normalize_hybrid_local_input(
             LOCAL_POLL_INTERVAL_OPTIONS,
             DEFAULT_LOCAL_POLL_INTERVAL,
         ),
-        CONF_LOCAL_EXPECTED_PN: "",
+        CONF_LOCAL_EXPECTED_PN: product_number,
+        CONF_LOCAL_PEER_IP: peer_ip,
     }
     return options, errors
 
@@ -272,6 +307,8 @@ def _hybrid_local_schema(
     configured_collectors: Any = "",
     local_poll_interval: int = DEFAULT_LOCAL_POLL_INTERVAL,
     redirect_confirmed: bool | None = None,
+    product_number: str = "",
+    peer_ip: str = "",
 ) -> vol.Schema:
     """Build the same minimal local-first form for setup and options."""
     if isinstance(configured_collectors, list):
@@ -290,6 +327,10 @@ def _hybrid_local_schema(
                 CONF_LOCAL_POLL_INTERVAL,
                 default=str(local_poll_interval),
             ): _list_choice(LOCAL_POLL_INTERVAL_OPTIONS),
+            vol.Optional(CONF_LOCAL_PEER_IP, default=peer_ip): str,
+            vol.Optional(CONF_LOCAL_EXPECTED_PN, default=product_number): vol.All(
+                str, vol.Length(max=64)
+            ),
             vol.Required(
                 CONF_LOCAL_REDIRECT_CONFIRMED,
                 default=(
@@ -494,6 +535,8 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):  # type: ignore[call
                     CONF_LOCAL_POLL_INTERVAL, DEFAULT_LOCAL_POLL_INTERVAL
                 ),
                 redirect_confirmed=form_values.get(CONF_LOCAL_REDIRECT_CONFIRMED),
+                product_number=form_values.get(CONF_LOCAL_EXPECTED_PN, ""),
+                peer_ip=form_values.get(CONF_LOCAL_PEER_IP, ""),
             ),
             errors=errors,
         )
@@ -807,6 +850,8 @@ class OptionsFlow(config_entries.OptionsFlow):
                     CONF_LOCAL_POLL_INTERVAL, DEFAULT_LOCAL_POLL_INTERVAL
                 ),
                 redirect_confirmed=form_values.get(CONF_LOCAL_REDIRECT_CONFIRMED),
+                product_number=form_values.get(CONF_LOCAL_EXPECTED_PN, ""),
+                peer_ip=form_values.get(CONF_LOCAL_PEER_IP, ""),
             ),
             errors=errors,
         )

@@ -18,6 +18,9 @@ CONF_LOCAL_UDP_PORT: Final = "local_udp_port"
 CONF_LOCAL_DEVICE_CODE: Final = "local_device_code"
 CONF_LOCAL_POLL_INTERVAL: Final = "local_poll_interval"
 CONF_LOCAL_EXPECTED_PN: Final = "local_expected_product_number"
+# Source address the collector's TCP connection arrives from when NAT (e.g. a
+# Docker bridge with a userland proxy) rewrites it. Empty: the collector IP.
+CONF_LOCAL_PEER_IP: Final = "local_peer_ip"
 CONF_LOCAL_REDIRECT_CONFIRMED: Final = "local_redirect_confirmed"
 CONF_LOCAL_MODE: Final = "local_mode"
 

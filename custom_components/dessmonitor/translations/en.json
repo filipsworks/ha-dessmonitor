@@ -27,6 +27,26 @@
           "update_interval": "How often to refresh cloud fallback data. Local telemetry uses its own faster interval."
         }
       },
+      "hybrid_local": {
+        "title": "Preferred Local Telemetry",
+        "description": "Local readings update the existing API-backed entities. Paste one or more collector addresses; each unavailable collector falls back to cloud independently.",
+        "data": {
+          "local_listen_ip": "Home Assistant LAN IP",
+          "local_collector_ips": "Collector LAN IP addresses",
+          "local_poll_interval": "Local polling interval",
+          "local_peer_ip": "Collector arrival address (Docker/NAT only)",
+          "local_expected_product_number": "Collector product number (required with an arrival address)",
+          "local_redirect_confirmed": "Allow Home Assistant to request local data from these collectors"
+        },
+        "data_description": {
+          "local_listen_ip": "The fixed IPv4 address on this machine that the collector can reach.",
+          "local_collector_ips": "Enter one or more fixed private addresses separated by commas, spaces, or new lines. Each connection is pinned to its exact address.",
+          "local_poll_interval": "How often to read local inverter telemetry. Five seconds is recommended and is independent of the cloud API interval.",
+          "local_peer_ip": "Leave empty unless the log shows a rejected collector connection from another address, for example the Docker network gateway when Home Assistant runs on a bridge network. Home Assistant then accepts the collector from this address and still sends the callback request to the collector IP. Requires the collector product number and works with one collector only.",
+          "local_expected_product_number": "When set, a collector reporting a different product number is rejected. It is the collector PN shown in the DessMonitor app and in this integration's device names.",
+          "local_redirect_confirmed": "Home Assistant sends UDP to the listed collectors on port 58899. Each collector must be allowed to connect back to Home Assistant on TCP port 8899. Check host and VLAN firewalls, allow only the configured private addresses, and do not expose either port to the internet. API fallback remains enabled."
+        }
+      },
       "cloud": {
         "title": "DessMonitor Cloud",
         "description": "Connect through the DessMonitor cloud service.",
@@ -74,6 +94,7 @@
           "local_listen_ip": "Home Assistant LAN IP",
           "local_collector_ip": "Collector LAN IP",
           "local_expected_product_number": "Collector product number (optional security check)",
+          "local_peer_ip": "Collector arrival address (Docker/NAT only)",
           "local_tcp_port": "Local TCP port",
           "local_udp_port": "Collector UDP configuration port",
           "local_device_code": "Device code (0 = auto-detect)",
@@ -84,6 +105,7 @@
           "local_listen_ip": "The fixed IPv4 address on this machine that the collector can reach.",
           "local_collector_ip": "The collector is pinned to this exact IPv4 address; other hosts are rejected.",
           "local_expected_product_number": "When set, a collector reporting a different product number is rejected.",
+          "local_peer_ip": "Leave empty unless the log shows a rejected collector connection from another address, for example the Docker network gateway when Home Assistant runs on a bridge network. Home Assistant then accepts the collector from this address and still sends the callback request to the collector IP. Requires the collector product number and works with one collector only.",
           "local_tcp_port": "The collector connects here; the default is 8899.",
           "local_udp_port": "Target port for the redirect command; the default is 58899.",
           "local_device_code": "Enter the cloud devcode only when automatic read-only probing does not find the inverter.",
@@ -98,6 +120,7 @@
           "local_listen_ip": "Home Assistant LAN IP",
           "local_collector_ip": "Collector LAN IP",
           "local_expected_product_number": "Collector product number (optional security check)",
+          "local_peer_ip": "Collector arrival address (Docker/NAT only)",
           "local_tcp_port": "Local TCP port",
           "local_udp_port": "Collector UDP configuration port",
           "local_device_code": "Device code (0 = auto-detect)",
@@ -127,6 +150,8 @@
       "invalid_ip_list": "Enter between 1 and 16 private collector IPv4 addresses separated by commas, spaces, or new lines.",
       "collector_is_home_assistant": "The collector address must be different from the Home Assistant address.",
       "redirect_not_confirmed": "Confirm that Home Assistant may request a callback from this collector.",
+      "peer_ip_needs_product_number": "Enter the collector product number as well. Behind NAT every connection arrives from the same address, so the product number is what identifies your collector.",
+      "peer_ip_needs_one_collector": "An arrival address works with a single collector only, because every collector behind the same NAT arrives from the same address.",
       "unknown": "Unexpected error occurred. Please try again."
     },
     "abort": {
@@ -157,12 +182,16 @@
           "local_listen_ip": "Home Assistant LAN IP",
           "local_collector_ips": "Collector LAN IP addresses",
           "local_poll_interval": "Local polling interval",
+          "local_peer_ip": "Collector arrival address (Docker/NAT only)",
+          "local_expected_product_number": "Collector product number (required with an arrival address)",
           "local_redirect_confirmed": "Allow Home Assistant to request local data from these collectors"
         },
         "data_description": {
           "local_listen_ip": "The fixed IPv4 address on this machine that the collector can reach.",
           "local_collector_ips": "Enter one or more fixed private addresses separated by commas, spaces, or new lines. Each connection is pinned to its exact address.",
           "local_poll_interval": "How often to read local inverter telemetry. Five seconds is recommended and is independent of the cloud API interval.",
+          "local_peer_ip": "Leave empty unless the log shows a rejected collector connection from another address, for example the Docker network gateway when Home Assistant runs on a bridge network. Home Assistant then accepts the collector from this address and still sends the callback request to the collector IP. Requires the collector product number and works with one collector only.",
+          "local_expected_product_number": "When set, a collector reporting a different product number is rejected. It is the collector PN shown in the DessMonitor app and in this integration's device names.",
           "local_redirect_confirmed": "Home Assistant sends UDP to the listed collectors on port 58899. Each collector must be allowed to connect back to Home Assistant on TCP port 8899. Check host and VLAN firewalls, allow only the configured private addresses, and do not expose either port to the internet. API fallback remains enabled."
         }
       },
@@ -176,6 +205,14 @@
           "local_poll_interval": "How often to poll primary inverter status."
         }
       }
+    },
+    "error": {
+      "invalid_ip": "Enter a private LAN IPv4 address (10.x, 172.16-31.x, or 192.168.x).",
+      "invalid_ip_list": "Enter between 1 and 16 private collector IPv4 addresses separated by commas, spaces, or new lines.",
+      "collector_is_home_assistant": "The collector address must be different from the Home Assistant address.",
+      "redirect_not_confirmed": "Confirm that Home Assistant may request a callback from this collector.",
+      "peer_ip_needs_product_number": "Enter the collector product number as well. Behind NAT every connection arrives from the same address, so the product number is what identifies your collector.",
+      "peer_ip_needs_one_collector": "An arrival address works with a single collector only, because every collector behind the same NAT arrives from the same address."
     }
   }
 }

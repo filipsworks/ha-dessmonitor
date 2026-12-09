@@ -118,8 +118,9 @@ class _SharedCollectorListener:
         if owner is None:
             _LOGGER.warning(
                 "Rejected local collector connection from unconfigured peer %s. "
-                "Configure this address as a collector IP if it is your "
-                "collector, or as seen after NAT if a router rewrites it.",
+                "If this is your collector and Docker or a router rewrites its "
+                "address, enter this address as the collector's arrival address "
+                "together with the collector product number.",
                 peer_ip or "<unknown>",
             )
             await CollectorServer._close_writer(writer)

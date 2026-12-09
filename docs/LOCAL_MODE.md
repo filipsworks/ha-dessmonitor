@@ -56,11 +56,22 @@ Two things behave differently on a bridge network:
 
 - **The collector scan finds nothing.** Its broadcast stays inside the container
   network. Enter the collector IP by hand from the router's DHCP list.
-- **The source address must survive the port mapping.** The route is keyed on
-  the collector's exact IP, so a setup that rewrites it (for example
-  `userland-proxy` handling the connection) is rejected. The rejection warning
-  names the address that actually arrived - if it is your Docker gateway rather
-  than the collector, the mapping is rewriting the source.
+- **The source address may not survive the port mapping.** The route is keyed
+  on the collector's exact IP. Some setups rewrite it to the Docker network
+  gateway (rootless Docker, `"iptables": false`, Docker Desktop, or another
+  userland proxy). The rejection warning names the address that actually
+  arrived. Either fix the mapping so the collector's own address reaches the
+  container, or enter the logged address as the **Collector arrival address**
+  together with the **Collector product number** (shown as the collector PN in
+  the DessMonitor app and in this integration's device names). The callback
+  request still goes to the collector IP. Behind such a proxy every connection
+  arrives from the same address, so the product number is what identifies the
+  collector, the field works with one collector only, and the host firewall
+  should allow TCP `8899` only from the collector, which it still sees by its
+  real address. The arrival address must be private like every other address
+  here: if your Docker network uses a public range (for example
+  `172.69.0.0/16`, which belongs to Cloudflare), move it to a private one such
+  as `172.20.0.0/16` first.
 
 TCP `8899` must be allowed through the Home Assistant host firewall as well as
 any firewall between VLANs. No internet port forwarding is needed. Restrict

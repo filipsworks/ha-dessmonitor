@@ -12,7 +12,9 @@ from homeassistant.core import HomeAssistant
 from custom_components.dessmonitor.const import (
     CONF_LOCAL_COLLECTOR_IP,
     CONF_LOCAL_DEVICE_CODE,
+    CONF_LOCAL_EXPECTED_PN,
     CONF_LOCAL_LISTEN_IP,
+    CONF_LOCAL_PEER_IP,
     CONF_LOCAL_POLL_INTERVAL,
     CONF_LOCAL_TCP_PORT,
     CONF_LOCAL_UDP_PORT,
@@ -387,6 +389,35 @@ async def test_local_coordinator_maps_sandi_onto_devcode_6544_entities(
         assert points["DC Module Temperature"]["val"] == 18
         assert points["PV Charging Current"]["val"] == 22.2
         assert {request[1] for request in collector.requests} == {3}
+    finally:
+        await collector.stop()
+        await coordinator.async_shutdown()
+
+
+async def test_nat_arrival_address_accepts_rewritten_collector_source(
+    hass: HomeAssistant,
+) -> None:
+    """Callbacks go to the collector IP; the session arrives from the NAT address."""
+    coordinator = DessMonitorLocalCoordinator(
+        hass,
+        {
+            CONF_LOCAL_LISTEN_IP: "127.0.0.1",
+            CONF_LOCAL_COLLECTOR_IP: "127.0.0.2",
+            CONF_LOCAL_PEER_IP: "127.0.0.1",
+            CONF_LOCAL_EXPECTED_PN: "PN123456789012",
+            CONF_LOCAL_TCP_PORT: 0,
+            CONF_LOCAL_UDP_PORT: 9,
+            CONF_LOCAL_DEVICE_CODE: 0,
+            CONF_LOCAL_POLL_INTERVAL: 2,
+        },
+    )
+    await coordinator.async_setup()
+    assert coordinator._announcer.collector_ip == "127.0.0.2"
+    collector = SimulatedSandiCollector(coordinator._server.listening_port)
+    try:
+        await collector.start()
+        await _wait_until(lambda: bool(coordinator.data))
+        assert set(coordinator.data) == {"92B32602102734"}
     finally:
         await collector.stop()
         await coordinator.async_shutdown()

@@ -16,6 +16,7 @@ from ..const import (
     CONF_LOCAL_DEVICE_CODE,
     CONF_LOCAL_EXPECTED_PN,
     CONF_LOCAL_LISTEN_IP,
+    CONF_LOCAL_PEER_IP,
     CONF_LOCAL_POLL_INTERVAL,
     CONF_LOCAL_TCP_PORT,
     CONF_LOCAL_UDP_PORT,
@@ -51,7 +52,8 @@ class DessMonitorLocalCoordinator(DataUpdateCoordinator):
         self._server = CollectorServer(
             host=entry_data[CONF_LOCAL_LISTEN_IP],
             port=int(entry_data.get(CONF_LOCAL_TCP_PORT, DEFAULT_LOCAL_TCP_PORT)),
-            allowed_peer_ip=entry_data[CONF_LOCAL_COLLECTOR_IP],
+            allowed_peer_ip=entry_data.get(CONF_LOCAL_PEER_IP)
+            or entry_data[CONF_LOCAL_COLLECTOR_IP],
             expected_product_number=entry_data.get(CONF_LOCAL_EXPECTED_PN, ""),
             on_ready=self._async_collector_ready,
             on_disconnect=self._async_collector_disconnected,
