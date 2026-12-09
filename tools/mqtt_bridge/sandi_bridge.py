@@ -6,7 +6,9 @@ callback (`set>server=IP:PORT;` on UDP 58899): it then dials this host on TCP
 integration's collector server for that session, reads the 2024 Sandi/Anenji
 register map (the one in tools/arduino/sandi_modbus_mqtt/sandi_map.h, DessMonitor
 devcode 6544) and publishes it with Home Assistant MQTT discovery, the same way
-the ESP32 sketch does. Read-only: the local package has no Modbus write path.
+the ESP32 sketch does, including its whitelisted, range-checked setters. The
+Modbus write frame lives here, not in the integration's local package, which
+stays read-only.
 
 Configured from the environment; run.sh loads .env. See README.md.
 """
@@ -17,6 +19,7 @@ import asyncio
 import contextlib
 import json
 import logging
+import math
 import os
 import re
 import signal
@@ -32,11 +35,15 @@ MAP_H = REPO / "tools" / "arduino" / "sandi_modbus_mqtt" / "sandi_map.h"
 sys.path.insert(0, str(REPO / "tools" / "cli"))
 from local_probe import _load_local_module  # noqa: E402  loads local/ without HA
 
+modbus = _load_local_module("modbus")
+
 _LOGGER = logging.getLogger("sandi_bridge")
 
 PROTOCOL_ADDR, SERIAL_ADDR, SERIAL_REGS = 184, 186, 12
 SUPPORTED_PROTOCOLS = range(3, 7)  # register 184 values that use this map
 MAX_FAILED_POLLS = 3
+OFFLINE_RESTART_AFTER = 300.0  # with COLLECTOR_MAC: seconds offline before run.sh looks it up again
+COMPONENTS = {"kSensor": "sensor", "kNumber": "number", "kSelect": "select", "kButton": "button"}
 
 
 # ── register map (parsed from the sketch's header, one source of truth) ─────
@@ -50,6 +57,9 @@ class Reg:
     unit: str | None
     dclass: str | None
     kind: str
+    min: float  # kNumber: lowest value in unit; kSelect: lowest raw value; kButton: raw value written
+    max: float
+    step: float
     options: tuple[str, ...] | None
 
     @property
@@ -67,7 +77,7 @@ class Block:
 _STR = r'("[^"]*"|nullptr)'
 _REG_ROW = re.compile(
     r'\{"(\w+)", "([^"]+)", (\d+), (k\w+), ([\d.]+)f?, '
-    + _STR + ", " + _STR + r", (k\w+), [^,]+, [^,]+, [^,]+, " + _STR + r"\}"
+    + _STR + ", " + _STR + r", (k\w+), ([\d.]+)f?, ([\d.]+)f?, ([\d.]+)f?, " + _STR + r"\}"
 )
 _BLOCK_ROW = re.compile(r"\{(\d+), (\d+), (true|false)\}")
 
@@ -77,21 +87,21 @@ def _text(token: str) -> str | None:
 
 
 def load_map(source: str) -> tuple[list[Block], list[Reg]]:
-    """Return polled blocks and every readable register from sandi_map.h."""
+    """Return polled blocks and every register (readable ones and buttons) from sandi_map.h."""
     for name, value in re.findall(r'#define (SANDI_\w+) ("[^"]*")', source):
         source = source.replace(f" {name}}}", f" {value}}}")
     blocks = [Block(int(s), int(c), f == "true") for s, c, f in _BLOCK_ROW.findall(source)]
     regs = []
-    for key, name, addr, fmt, scale, unit, dclass, kind, options in _REG_ROW.findall(source):
+    for key, name, addr, fmt, scale, unit, dclass, kind, lo, hi, step, options in _REG_ROW.findall(source):
         opts = _text(options)
         regs.append(
-            Reg(key, name, int(addr), fmt, float(scale), _text(unit), _text(dclass),
-                kind, tuple(opts.split(",")) if opts is not None else None)
+            Reg(key, name, int(addr), fmt, float(scale), _text(unit), _text(dclass), kind,
+                float(lo), float(hi), float(step), tuple(opts.split(",")) if opts is not None else None)
         )
     if len(regs) != source.count('{"') or not blocks:
         raise ValueError(f"could not parse every register row in {MAP_H}")
-    # Buttons are write-only: no block holds them, and this bridge never writes.
-    return blocks, [r for r in regs if r.kind != "kButton" and block_of(r, blocks)]
+    # Buttons are write-only, so no block holds them; everything else must be polled.
+    return blocks, [r for r in regs if r.kind == "kButton" or block_of(r, blocks)]
 
 
 def block_of(reg: Reg, blocks: list[Block]) -> Block | None:
@@ -115,6 +125,59 @@ def decode(reg: Reg, cache: dict[int, int]) -> float | int | str:
     return int(value) if decimals == 0 else value
 
 
+def _lround(value: float) -> int:
+    return math.floor(value + 0.5)  # C lround for the non-negative ranges in the map
+
+
+def encode(reg: Reg, text: str) -> int | None:
+    """Mirror encode() in sandi_map.h: the raw register value for a command, or None."""
+    if reg.kind == "kButton":
+        return int(reg.min) if text == "PRESS" else None
+    if reg.kind == "kSelect":
+        labels = reg.options or ()
+        return next(
+            (raw for raw in range(int(reg.min), int(reg.max) + 1)
+             if raw < len(labels) and labels[raw] and labels[raw] == text),
+            None,
+        )
+    if reg.kind != "kNumber":
+        return None
+    try:
+        value = float(text)
+    except ValueError:
+        return None
+    if not math.isfinite(value):
+        return None
+    raw = _lround(value / reg.scale)
+    if not _lround(reg.min / reg.scale) <= raw <= _lround(reg.max / reg.scale):
+        return None
+    if reg.fmt == "kHhmm" and raw % 100 > 59:
+        return None
+    return raw
+
+
+class WriteRejected(Exception):
+    """The inverter answered a write with a Modbus exception."""
+
+
+def _seal(frame: bytes) -> bytes:
+    return frame + modbus.crc16_modbus(frame).to_bytes(2, "little")
+
+
+def build_write(slave: int, addr: int, raw: int) -> bytes:
+    """Function 0x10 for one register, as mb::buildWrite in the sketch."""
+    return _seal(bytes((slave, 0x10, addr >> 8, addr & 0xFF, 0, 1, 2, raw >> 8, raw & 0xFF)))
+
+
+def check_write_response(frame: bytes, request: bytes) -> None:
+    """Accept only the exact echo of address and count; raise otherwise."""
+    if len(frame) == 5 and frame[:2] == bytes((request[0], 0x90)) and frame == _seal(frame[:3]):
+        # 01: read-only, 03: out of range, 07: not allowed in this working mode
+        raise WriteRejected(f"Modbus exception {frame[2]}")
+    if frame != _seal(request[:6]):
+        raise modbus.ModbusError(f"unexpected write response {frame.hex()}")
+
+
 # ── MQTT side ───────────────────────────────────────────────────────────────
 class Publisher:
     """Discovery + one JSON state topic, like the sketch and meshtastic-ha-bridge."""
@@ -125,13 +188,16 @@ class Publisher:
         self.name = cfg["DEVICE_NAME"]
         self.state_topic = f"{self.prefix}/state"
         self.status_topic = f"{self.prefix}/status"
+        self.set_prefix = f"{self.prefix}/set/"
         self.online = False
         self.announced: set[str] = set()
+        self.on_command = None  # Bridge sets it: called from paho's thread with (key, payload)
         self.client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id=f"{self.prefix}-bridge")
         if cfg.get("MQTT_USERNAME"):
             self.client.username_pw_set(cfg["MQTT_USERNAME"], cfg.get("MQTT_PASSWORD", ""))
         self.client.will_set(self.status_topic, "offline", qos=1, retain=True)
         self.client.on_connect = self._on_connect
+        self.client.on_message = self._on_message
         self.client.on_disconnect = lambda *_: _LOGGER.warning("MQTT disconnected; reconnecting")
         self.client.connect_async(cfg["MQTT_HOST"], int(cfg["MQTT_PORT"]), keepalive=60)
         self.client.loop_start()
@@ -143,6 +209,11 @@ class Publisher:
         _LOGGER.info("MQTT connected")
         self.announced.clear()  # broker may have lost retained configs
         client.publish(self.status_topic, "online" if self.online else "offline", qos=1, retain=True)
+        client.subscribe(f"{self.set_prefix}+", qos=1)
+
+    def _on_message(self, _client, _userdata, msg) -> None:
+        if self.on_command is not None and not msg.retain:  # never replay a stale retained command
+            self.on_command(msg.topic[len(self.set_prefix):], msg.payload.decode("utf-8", "replace"))
 
     def set_online(self, value: bool) -> None:
         if value != self.online:
@@ -152,26 +223,44 @@ class Publisher:
     def publish(self, values: dict, regs: dict[str, Reg], device: dict, settings_keys: set[str]) -> None:
         if not self.client.is_connected():
             return
-        for key in values.keys() - self.announced:
+        buttons = {k for k, r in regs.items() if r.kind == "kButton"}
+        for key in (values.keys() | buttons) - self.announced:
             reg = regs[key]
+            component = COMPONENTS[reg.kind]
             cfg = {
                 "name": reg.name,
                 "unique_id": f"{self.prefix}_{key}",
-                "state_topic": self.state_topic,
-                "value_template": f"{{{{ value_json.{key} }}}}",
                 "availability_topic": self.status_topic,
                 "device": device,
             }
+            if reg.kind != "kButton":
+                cfg["state_topic"] = self.state_topic
+                cfg["value_template"] = f"{{{{ value_json.{key} }}}}"
+            if reg.kind != "kSensor":
+                cfg["command_topic"] = f"{self.set_prefix}{key}"
+                cfg["entity_category"] = "config"
+            elif key in settings_keys:
+                cfg["entity_category"] = "diagnostic"
             if reg.unit:
                 cfg["unit_of_measurement"] = reg.unit
             if reg.dclass:
                 cfg["device_class"] = reg.dclass
             if reg.kind == "kSensor" and reg.unit and key not in settings_keys:
                 cfg["state_class"] = "total_increasing" if reg.dclass == "energy" else "measurement"
-            if key in settings_keys:
-                cfg["entity_category"] = "diagnostic"
-            topic = f"{self.discovery}/sensor/{self.prefix}/{key}/config"
+            if reg.kind == "kNumber":
+                cfg.update(min=reg.min, max=reg.max, step=reg.step, mode="box")
+            if reg.kind == "kSelect":
+                cfg["options"] = [
+                    label for raw in range(int(reg.min), int(reg.max) + 1)
+                    if raw < len(reg.options) and (label := reg.options[raw])
+                ]
+            if reg.kind == "kButton":
+                cfg["payload_press"] = "PRESS"
+            topic = f"{self.discovery}/{component}/{self.prefix}/{key}/config"
             self.client.publish(topic, json.dumps(cfg), qos=1, retain=True)
+            if component != "sensor":
+                # The first version announced settings as read-only sensors: remove those.
+                self.client.publish(f"{self.discovery}/sensor/{self.prefix}/{key}/config", "", qos=1, retain=True)
             self.announced.add(key)
         self.client.publish(self.state_topic, json.dumps(values), qos=0, retain=True)
 
@@ -196,7 +285,7 @@ class Bridge:
         self.cfg = cfg
         self.blocks, regs = load_map(MAP_H.read_text())
         self.regs = {r.key: r for r in regs}
-        self.settings_keys = {r.key for r in regs if block_of(r, self.blocks).settings}
+        self.settings_keys = {r.key for r in regs if (b := block_of(r, self.blocks)) and b.settings}
         self.poll_interval = float(cfg["POLL_INTERVAL"])
         self.settings_interval = float(cfg["SETTINGS_INTERVAL"])
         self.smg = _load_local_module("smg")
@@ -223,6 +312,11 @@ class Bridge:
         )
         self.publisher = Publisher(cfg)
         self.session: asyncio.Task | None = None
+        self.commands: asyncio.Queue[tuple[str, str]] = asyncio.Queue()
+        self.cache: dict[int, int] = {}
+        self.read_ok: set[Block] = set()
+        self.device: dict = {}
+        self.offline_since = 0.0
         _LOGGER.info("Asking collector %s to call back to %s:%d", collector_ip, listen_ip, tcp_port)
 
     async def run(self) -> None:
@@ -232,13 +326,34 @@ class Bridge:
         loop = asyncio.get_running_loop()
         for sig in (signal.SIGINT, signal.SIGTERM):
             loop.add_signal_handler(sig, stop.set)
+        self.publisher.on_command = lambda key, text: loop.call_soon_threadsafe(
+            self.commands.put_nowait, (key, text)
+        )
+        self.offline_since = loop.time()
+        lease = asyncio.create_task(self._follow_lease(stop)) if self.cfg.get("COLLECTOR_MAC") else None
         try:
             await stop.wait()
         finally:
+            if lease is not None:
+                lease.cancel()
             await self._cancel_session()
             await self.announcer.stop()
             await self.server.stop()
             self.publisher.stop()
+
+    async def _follow_lease(self, stop: asyncio.Event) -> None:
+        """Exit when the collector stays away, so run.sh resolves COLLECTOR_MAC to its new lease.
+
+        run.sh does the ARP lookup because macOS hides the ARP table from Homebrew Python.
+        """
+        loop = asyncio.get_running_loop()
+        while True:
+            await asyncio.sleep(30)
+            if not self.server.connected and loop.time() - self.offline_since > OFFLINE_RESTART_AFTER:
+                _LOGGER.warning("Collector offline for %d s; restarting to look up its MAC again",
+                                OFFLINE_RESTART_AFTER)
+                stop.set()
+                return
 
     async def _on_ready(self, identity) -> None:
         _LOGGER.info("Collector connected (reported device code %d)", identity.reported_device_code)
@@ -251,6 +366,7 @@ class Bridge:
         if self.session is not asyncio.current_task():
             await self._cancel_session()
         self.publisher.set_online(False)
+        self.offline_since = asyncio.get_running_loop().time()
         await self.announcer.start()
 
     async def _cancel_session(self) -> None:
@@ -275,15 +391,15 @@ class Bridge:
                 return
             words = await self._read(SERIAL_ADDR, SERIAL_REGS)
             serial = bytes(b for w in words for b in (w >> 8, w & 0xFF) if b not in (0, 0xFF))
-            device = {
+            self.device = {
                 "identifiers": [self.publisher.prefix],
                 "name": self.publisher.name,
                 "manufacturer": "Sandi Solar",
                 "model": f"Modbus protocol {protocol}",
                 "serial_number": serial.decode("ascii", "replace").strip() or identity.product_number,
             }
-            _LOGGER.info("Inverter protocol %d, serial %s", protocol, device["serial_number"])
-            await self._poll_loop(device)
+            _LOGGER.info("Inverter protocol %d, serial %s", protocol, self.device["serial_number"])
+            await self._poll_loop()
         except asyncio.CancelledError:
             raise
         except Exception as err:  # noqa: BLE001  any failure: drop and let the collector redial
@@ -291,11 +407,13 @@ class Bridge:
             self.publisher.set_online(False)
             await self.server.disconnect()
 
-    async def _poll_loop(self, device: dict) -> None:
+    async def _poll_loop(self) -> None:
         loop = asyncio.get_running_loop()
-        cache: dict[int, int] = {}
-        read_ok: set[Block] = set()
-        last_settings = -self.settings_interval
+        self.cache.clear()
+        self.read_ok.clear()
+        while not self.commands.empty():  # sent while offline: too stale to apply now
+            self.commands.get_nowait()
+        last_settings = -math.inf
         failures = 0
         while self.server.connected:
             started = loop.time()
@@ -304,31 +422,74 @@ class Bridge:
             for block in self.blocks:
                 if block.settings and not with_settings:
                     continue
-                try:
-                    words = await self._read(block.start, block.count)
-                except (TimeoutError, self.smg.ProtocolError) as err:
-                    _LOGGER.debug("Block %d+%d failed: %s", block.start, block.count, err)
-                    continue
-                cache.update(zip(range(block.start, block.start + block.count), words))
-                read_ok.add(block)
-                live_ok |= not block.settings
+                live_ok |= await self._read_block(block) and not block.settings
             if with_settings:
                 last_settings = started
 
             if live_ok:
                 failures = 0
-                values = {
-                    key: decode(reg, cache)
-                    for key, reg in self.regs.items()
-                    if block_of(reg, self.blocks) in read_ok
-                }
-                self.publisher.publish(values, self.regs, device, self.settings_keys)
+                self._publish()
                 self.publisher.set_online(True)
             else:
                 failures += 1
                 if failures >= MAX_FAILED_POLLS:
                     raise ConnectionError(f"{failures} polls in a row failed")
-            await asyncio.sleep(max(0.0, self.poll_interval - (loop.time() - started)))
+            await self._handle_commands(until=started + self.poll_interval)
+
+    async def _read_block(self, block: Block) -> bool:
+        try:
+            words = await self._read(block.start, block.count)
+        except (TimeoutError, self.smg.ProtocolError) as err:
+            _LOGGER.debug("Block %d+%d failed: %s", block.start, block.count, err)
+            return False
+        self.cache.update(zip(range(block.start, block.start + block.count), words))
+        self.read_ok.add(block)
+        return True
+
+    def _publish(self) -> None:
+        values = {
+            key: decode(reg, self.cache)
+            for key, reg in self.regs.items()
+            if block_of(reg, self.blocks) in self.read_ok
+        }
+        self.publisher.publish(values, self.regs, self.device, self.settings_keys)
+
+    async def _handle_commands(self, until: float) -> None:
+        """Run MQTT commands as they arrive until the next poll is due."""
+        loop = asyncio.get_running_loop()
+        while (remaining := until - loop.time()) > 0:
+            try:
+                key, text = await asyncio.wait_for(self.commands.get(), remaining)
+            except TimeoutError:
+                return
+            await self._write(key, text)
+
+    async def _write(self, key: str, text: str) -> None:
+        reg = self.regs.get(key)
+        raw = encode(reg, text) if reg else None
+        if raw is None:
+            _LOGGER.warning("Rejected command %s=%r (unknown key, read-only or out of range)", key, text)
+            return
+        block = block_of(reg, self.blocks)
+        if block is not None:
+            if block not in self.read_ok:
+                _LOGGER.warning("Not writing %s before its current value has been read", key)
+                return
+            if self.cache[reg.addr] == raw:
+                _LOGGER.info("%s is already %s", key, text)  # a rewrite would only wear the EEPROM
+                return
+        _LOGGER.info("Writing %s=%s (register %d = %d)", key, text, reg.addr, raw)
+        request = build_write(self.route.slave_address, reg.addr, raw)
+        try:
+            response = await self._send(request, self.route.device_code, self.route.collector_address)
+            check_write_response(response, request)
+        except WriteRejected as err:
+            _LOGGER.error("Inverter rejected %s=%s: %s", key, text, err)
+        except (TimeoutError, self.smg.ProtocolError) as err:
+            _LOGGER.error("Write %s=%s failed: %s", key, text, err)
+        # Read back even after an error: a timed-out write may still have landed.
+        if block is not None and await self._read_block(block):
+            self._publish()
 
 
 DEFAULTS = {
@@ -357,7 +518,7 @@ def main() -> None:
     )
     missing = [k for k in ("COLLECTOR_IP", "MQTT_HOST") if not cfg.get(k)]
     if missing:
-        sys.exit(f"Set {', '.join(missing)} (see .env.example)")
+        sys.exit(f"Set {', '.join(missing)} (run.sh fills COLLECTOR_IP from COLLECTOR_MAC)")
     asyncio.run(Bridge(cfg).run())
 
 
