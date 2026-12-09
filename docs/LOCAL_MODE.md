@@ -142,15 +142,18 @@ fails closed instead of guessing register layouts.
 The collector keeps one server connection. While Home Assistant holds it, the
 DessMonitor cloud cannot reach the inverter: control reads time out and
 settings entities show unknown. For Sandi 2024 inverters, preferred-local mode
-therefore serves the existing settings entities (selects, numbers, timers and
-the Exit Fault Mode and equalization buttons) through the local connection.
-Entity IDs stay the same; the cloud still supplies the list of controls.
+therefore serves all of its existing settings entities through the local
+connection: selects (priorities, battery type, buzzer, LCD, restart and bypass
+options, boot method, remote switch and the rest), numbers, timers, the
+inverter clock, and the Exit Fault Mode, equalization and Clean Generation
+Power buttons. Entity IDs stay the same; the cloud still supplies the list of
+controls.
 
 - Settings are read in three block reads at discovery and every 30th poll.
   Changes made on the LCD show up within that time.
-- A write is one Modbus function-16 request for one register named in the
-  driver's settings table, followed by a read-back. A value equal to the
-  current one is not written again.
+- A write is one Modbus function-16 request for a setting in the driver's
+  settings table (one register; six for the clock), followed by a read-back.
+  A value equal to the current one is not written again.
 - The inverter's own limits apply. A rejected value (Modbus exception) fails
   the action at once; a lost reply is settled by the read-back, as for cloud
   writes.

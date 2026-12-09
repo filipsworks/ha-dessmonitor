@@ -174,12 +174,18 @@ class _Inverter:
         slave, function = payload[0], payload[1]
         register = int.from_bytes(payload[2:4], "big")
         if function == 0x10:
-            value = int.from_bytes(payload[7:9], "big")
-            if value == self.reject:
+            count = int.from_bytes(payload[4:6], "big")
+            assert payload[6] == count * 2 and len(payload) == 9 + count * 2
+            values = [
+                int.from_bytes(payload[7 + 2 * i : 9 + 2 * i], "big")
+                for i in range(count)
+            ]
+            if values[0] == self.reject:
                 frame = bytes((slave, 0x90, 3))
                 return frame + crc16_modbus(frame).to_bytes(2, "little")
-            self.writes.append((register, value))
-            self.registers[register] = value
+            for offset, value in enumerate(values):
+                self.writes.append((register + offset, value))
+                self.registers[register + offset] = value
             echo = payload[:6]
             return echo + crc16_modbus(echo).to_bytes(2, "little")
         count = int.from_bytes(payload[4:6], "big")
@@ -195,7 +201,9 @@ _SETTINGS = {
     630: 8, 631: 590, 632: 3, 633: 0, 634: 2330, 635: 600, 637: 564, 638: 564,
     639: 30, 640: 1500, 641: 100, 642: 0, 643: 0, 644: 520, 645: 480, 646: 400,
     647: 20, 648: 30, 649: 0, 650: 0, 651: 0, 652: 620, 653: 60, 654: 120,
-    655: 30, 677: 0,
+    655: 30, 677: 1, 678: 0, 679: 0, 680: 0, 681: 0, 682: 1, 683: 1, 684: 0,
+    689: 0, 690: 0, 693: 0, 694: 1, 696: 2026, 697: 12, 698: 9, 699: 16,
+    700: 24, 701: 10,
 }
 
 
@@ -212,8 +220,16 @@ async def test_settings_decode_to_the_cloud_control_values() -> None:
     assert values["eq_timeout_exit"] == "120"
     assert values["secondary_charging_priority_start_time"] == "23:30"
     assert values["secondary_charging_priority_end_time"] == "06:00"
+    assert values["buzzer_mode"] == "Beeps OFF"
+    assert values["remote_switch"] == "Remote boot"
+    assert values["overload_automatic_restart"] == (
+        "Automatic restart after overload failure"
+    )
+    assert values["_inverter_date"] == "2026-12-09 16:24:10"
     assert "exit_fault_mode" not in values  # buttons are write-only
-    assert len(values) == len(SANDI_SETTINGS) - 2
+    buttons = [k for k, v in SANDI_SETTINGS.items() if v.kind == "button"]
+    assert len(buttons) == 3
+    assert len(values) == len(SANDI_SETTINGS) - len(buttons)
 
 
 async def test_write_sends_one_function_16_and_reads_back() -> None:
@@ -239,6 +255,34 @@ async def test_write_sends_one_function_16_and_reads_back() -> None:
 
     await write_setting(inverter.send, _ROUTE, SANDI_SETTINGS["exit_fault_mode"], "1")
     assert inverter.writes[-1] == (695, 1)
+
+    await write_setting(
+        inverter.send, _ROUTE, SANDI_SETTINGS["buzzer_mode"], "Beeps only in fault mode"
+    )
+    assert inverter.writes[-1] == (678, 3)
+
+    await write_setting(
+        inverter.send, _ROUTE, SANDI_SETTINGS["clean_generation_power"], "1"
+    )
+    assert inverter.writes[-1] == (705, 0xAA)
+
+
+async def test_clock_is_written_as_one_six_register_request() -> None:
+    inverter = _Inverter(_SETTINGS)
+    shown = await write_setting(
+        inverter.send, _ROUTE, SANDI_SETTINGS["_inverter_date"], "2026-12-09 15:30:05"
+    )
+    assert inverter.writes == [
+        (696, 2026),
+        (697, 12),
+        (698, 9),
+        (699, 15),
+        (700, 30),
+        (701, 5),
+    ]
+    assert shown == "2026-12-09 15:30:05"
+    with pytest.raises(ValueError):
+        encode_setting(SANDI_SETTINGS["_inverter_date"], "2026-13-01 00:00:00")
 
 
 async def test_unchanged_values_are_not_rewritten() -> None:

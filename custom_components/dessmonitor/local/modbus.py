@@ -7,9 +7,12 @@ map) uses it, and only for a register its settings table names.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
+
 from .protocol import ProtocolError
 
 MAX_READ_REGISTERS = 125
+MAX_WRITE_REGISTERS = 123
 
 
 class ModbusError(ProtocolError):
@@ -95,27 +98,22 @@ def parse_read_holding_response(
     )
 
 
-def build_write_register_request(
-    slave_address: int, register: int, value: int
+def build_write_registers_request(
+    slave_address: int, register: int, values: Sequence[int]
 ) -> bytes:
-    """Build a function-16 request that writes one holding register."""
+    """Build a function-16 request that writes consecutive holding registers."""
     _validate_uint(slave_address, 8, "slave_address")
     _validate_uint(register, 16, "register")
-    _validate_uint(value, 16, "value")
-    frame = bytes(
-        (
-            slave_address,
-            0x10,
-            register >> 8,
-            register & 0xFF,
-            0,
-            1,
-            2,
-            value >> 8,
-            value & 0xFF,
-        )
+    if not 1 <= len(values) <= MAX_WRITE_REGISTERS:
+        raise ModbusError("invalid write register count")
+    frame = bytearray(
+        (slave_address, 0x10, register >> 8, register & 0xFF, 0, len(values))
     )
-    return frame + crc16_modbus(frame).to_bytes(2, "little")
+    frame.append(len(values) * 2)
+    for value in values:
+        _validate_uint(value, 16, "value")
+        frame.extend(value.to_bytes(2, "big"))
+    return bytes(frame) + crc16_modbus(frame).to_bytes(2, "little")
 
 
 class ModbusExceptionResponse(ModbusError):
@@ -127,10 +125,10 @@ class ModbusExceptionResponse(ModbusError):
         self.code = code
 
 
-def parse_write_register_response(
-    frame: bytes, *, slave_address: int, register: int
+def parse_write_registers_response(
+    frame: bytes, *, slave_address: int, register: int, count: int
 ) -> None:
-    """Accept only the exact function-16 echo of one written register."""
+    """Accept only the exact function-16 echo of the written registers."""
     if len(frame) < 5:
         raise ModbusError("Modbus response is too short")
     if int.from_bytes(frame[-2:], "little") != crc16_modbus(frame[:-2]):
@@ -141,7 +139,7 @@ def parse_write_register_response(
         )
     if frame[1] == 0x90 and len(frame) == 5:
         raise ModbusExceptionResponse(frame[2])
-    expected = bytes((slave_address, 0x10, register >> 8, register & 0xFF, 0, 1))
+    expected = bytes((slave_address, 0x10, register >> 8, register & 0xFF, 0, count))
     if frame[:-2] != expected:
         raise ModbusError(f"unexpected Modbus write response {frame.hex()}")
 
