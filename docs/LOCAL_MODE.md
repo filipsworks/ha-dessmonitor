@@ -1,8 +1,9 @@
 # Local and Hybrid Telemetry
 
-Local telemetry is a read-only path from an EyeBond-compatible Wi-Fi
-collector to Home Assistant. It does not require inverter firmware changes and
-does not expose local write controls.
+Local telemetry is a path from an EyeBond-compatible Wi-Fi collector to Home
+Assistant. It does not require inverter firmware changes. It is read-only,
+except for the settings of Sandi 2024 inverters in preferred-local mode (see
+[Local settings](#local-settings)).
 
 ## Choose a mode
 
@@ -134,8 +135,27 @@ port, product-number identity pin, or device-code hint.
   voltage) and energy counters are read every sixth poll.
 
 Device detection is bounded and uses read queries only. Unsupported firmware
-fails closed instead of guessing register layouts. Local write frame builders
-and local control entities are intentionally absent.
+fails closed instead of guessing register layouts.
+
+## Local settings
+
+The collector keeps one server connection. While Home Assistant holds it, the
+DessMonitor cloud cannot reach the inverter: control reads time out and
+settings entities show unknown. For Sandi 2024 inverters, preferred-local mode
+therefore serves the existing settings entities (selects, numbers, timers and
+the Exit Fault Mode and equalization buttons) through the local connection.
+Entity IDs stay the same; the cloud still supplies the list of controls.
+
+- Settings are read in three block reads at discovery and every 30th poll.
+  Changes made on the LCD show up within that time.
+- A write is one Modbus function-16 request for one register named in the
+  driver's settings table, followed by a read-back. A value equal to the
+  current one is not written again.
+- The inverter's own limits apply. A rejected value (Modbus exception) fails
+  the action at once; a lost reply is settled by the read-back, as for cloud
+  writes.
+- Controls the driver does not know, other inverter families, and standalone
+  local entries stay read-only.
 
 ## Contributor probe
 

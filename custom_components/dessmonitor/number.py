@@ -248,7 +248,10 @@ class DessMonitorNumber(CoordinatorEntity, NumberEntity):
             title = data_point.get("title")
             if isinstance(title, str) and title.strip().casefold() in source_names:
                 return self._coerce_value(data_point.get("val"))
-        return None
+        # Settings read from a locally held inverter land in the control cache.
+        return self._coerce_value(
+            coordinator.ctrl_value_cache.get(self._device_sn, {}).get(self._param_id)
+        )
 
     def _expand_range_to_include(self, value: float) -> None:
         """Expand a heuristic range when a newly polled value falls outside it."""
@@ -295,10 +298,12 @@ class DessMonitorNumber(CoordinatorEntity, NumberEntity):
             self._expand_range_to_include(value)
 
             coordinator = cast(DessMonitorDataUpdateCoordinator, self.coordinator)
-            if self._device_sn in coordinator.ctrl_value_cache:
-                coordinator.ctrl_value_cache[self._device_sn][self._param_id] = str(
-                    value
-                )
+            cache = coordinator.ctrl_value_cache.get(self._device_sn)
+            if (
+                cache is not None
+                and self._coerce_value(cache.get(self._param_id)) != value
+            ):
+                cache[self._param_id] = str(value)
 
         super()._handle_coordinator_update()
 

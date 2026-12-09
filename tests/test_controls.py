@@ -104,3 +104,29 @@ async def test_action_button_remains_cloud_backed_in_hybrid() -> None:
         param_id="reset",
         value="1",
     )
+
+
+def test_select_shows_values_refreshed_in_the_control_cache() -> None:
+    """Settings read from a locally held inverter update an existing select."""
+    coordinator = _coordinator()
+    entity = DessMonitorSelect(
+        coordinator,
+        "DEVICE-SERIAL",
+        coordinator.data["DEVICE-SERIAL"]["device"],
+        coordinator.data["DEVICE-SERIAL"]["collector"],
+        "Output mode",
+        "mode",
+        {"0": "Utility", "1": "Solar"},
+        "1",
+    )
+    assert entity.current_option == "Solar"
+
+    with patch.object(entity, "async_write_ha_state"):
+        coordinator.ctrl_value_cache["DEVICE-SERIAL"]["mode"] = "Utility"
+        entity._handle_coordinator_update()
+        assert entity.current_option == "Utility"
+
+        # An unchanged cache value must not undo a write still in flight.
+        entity._attr_current_option = "Solar"
+        entity._handle_coordinator_update()
+        assert entity.current_option == "Solar"

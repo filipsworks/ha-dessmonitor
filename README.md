@@ -61,7 +61,7 @@ skip account credentials entirely.
 ## 🌟 Features
 
 - Periodic monitoring of multiple inverters/collectors (5-minute default)
-- Optional read-only local telemetry with 2-60 second polling
+- Optional local telemetry with 2-60 second polling (Sandi 2024 settings are also written locally in hybrid mode)
 - Preferred-local hybrid mode with automatic cloud and cached-cloud fallback
 - 1-minute updates available with Detailed Data Collection Acceleration (￥144 per collector)
 - Comprehensive sensor data: Power, voltage, current, frequency, temperature, and more
@@ -74,7 +74,10 @@ skip account credentials entirely.
 - Smart device naming with collector part numbers for easy identification
 
 Local mode supports strict PI17/PI18, standard SMG/Modbus and Sandi/Anenji
-2024 Modbus (devcode 6544) telemetry without adding local write controls. Existing cloud users can enable preferred-local
+2024 Modbus (devcode 6544) telemetry. In preferred-local mode the existing
+settings entities of a Sandi 2024 inverter read and write through the local
+connection, because the cloud cannot reach the inverter while Home Assistant
+holds the collector. Existing cloud users can enable preferred-local
 telemetry without changing entity IDs or losing recorder history. See the
 [local and hybrid setup guide](docs/LOCAL_MODE.md) for networking, security,
 supported hardware, firewall directions, and the sanitized compatibility

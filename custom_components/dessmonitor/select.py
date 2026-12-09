@@ -7,7 +7,7 @@ from typing import Any, cast
 
 from homeassistant.components.select import SelectEntity
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.entity import EntityCategory
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
@@ -152,6 +152,10 @@ class DessMonitorSelect(CoordinatorEntity, SelectEntity):
         )
         self._attr_entity_category = EntityCategory.CONFIG
 
+        # The cache value last applied; only a change in it updates the state,
+        # so a cached old value cannot undo a write still in flight.
+        self._cache_seen = initial_value
+
         # Set initial state from cached control value
         if initial_value is not None:
             if initial_value in self._attr_options:
@@ -160,6 +164,20 @@ class DessMonitorSelect(CoordinatorEntity, SelectEntity):
                 mapped = self._value_to_option.get(str(initial_value))
                 if mapped:
                     self._attr_current_option = mapped
+
+    @callback
+    def _handle_coordinator_update(self) -> None:
+        """Show a value refreshed in the control cache (local settings, writes)."""
+        coordinator = cast(DessMonitorDataUpdateCoordinator, self.coordinator)
+        raw = coordinator.ctrl_value_cache.get(self._device_sn, {}).get(self._param_id)
+        if raw is not None and raw != self._cache_seen:
+            self._cache_seen = raw
+            option = (
+                raw if raw in self._attr_options else self._value_to_option.get(raw)
+            )
+            if option:
+                self._attr_current_option = option
+        super()._handle_coordinator_update()
 
     def _is_option(self, raw: str, option: str) -> bool:
         """Whether a read-back value (label or key) is the requested option."""

@@ -6,10 +6,15 @@ import asyncio
 import copy
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import pytest
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.update_coordinator import UpdateFailed
 
 from custom_components.dessmonitor import DessMonitorDataUpdateCoordinator
+from custom_components.dessmonitor.api import (
+    DessMonitorConnectionError,
+    DessMonitorError,
+)
 from custom_components.dessmonitor.const import (
     CONF_LOCAL_COLLECTOR_IP,
     CONF_LOCAL_COLLECTOR_IPS,
@@ -21,6 +26,7 @@ from custom_components.dessmonitor.local.hybrid import (
     DessMonitorHybridCoordinator,
     merge_cloud_and_local,
 )
+from custom_components.dessmonitor.local.modbus import ModbusExceptionResponse
 
 
 def _cloud_payload() -> dict:
@@ -370,3 +376,105 @@ def test_hybrid_coordinator_is_attached_to_config_entry(
         config_entry=entry,
     )
     assert coordinator.config_entry is entry
+
+
+class _FakeLocalRoute:
+    """Local route holding the collector of one Sandi inverter."""
+
+    def __init__(self, error: Exception | None = None) -> None:
+        self.device = MagicMock(settings={"charger_source_priority": "OSO"})
+        self.writes: list[tuple[str, str]] = []
+        self.error = error
+
+    def setting_device(self, serial, product_number, device_address):
+        return self.device if serial == "SN-1" else None
+
+    def supports_setting(self, key: str) -> bool:
+        return key in ("charger_source_priority", "maximum_mains_charging_current")
+
+    async def async_read_setting(self, device, key: str) -> str:
+        return device.settings[key]
+
+    async def async_write_setting(self, device, key: str, value: str) -> str:
+        if self.error is not None:
+            raise self.error
+        self.writes.append((key, value))
+        device.settings[key] = value
+        return value
+
+
+def _routed_hybrid(hass: HomeAssistant, local: _FakeLocalRoute):
+    coordinator = _hybrid_coordinator(hass)
+    coordinator.locals = (local,)
+    coordinator.ctrl_field_cache["SN-1"] = {
+        "Charger Source Priority": {
+            "id": "bat_charger_priority",
+            "type": "options",
+            "options": {"1": "SOF", "3": "OSO"},
+        },
+        "Buzzer Mode": {"id": "sys_buzzer", "type": "options", "options": {}},
+    }
+    coordinator.data = {
+        "SN-1": {"device": {"devcode": 6544, "devaddr": 1}, "collector": {"pn": "PN"}}
+    }
+    cloud = coordinator.api._api
+    cloud.set_device_control_value = AsyncMock(return_value={"err": 0})
+    cloud.get_device_control_value = AsyncMock(return_value={"val": "cloud"})
+    return coordinator, cloud
+
+
+async def test_settings_of_a_locally_held_inverter_are_written_locally(
+    hass: HomeAssistant,
+) -> None:
+    """The cloud cannot reach the inverter, so mapped settings go local."""
+    local = _FakeLocalRoute()
+    coordinator, cloud = _routed_hybrid(hass, local)
+
+    await coordinator.api.set_device_control_value(
+        "PN", 6544, 1, "SN-1", "bat_charger_priority", "1"
+    )
+    read = await coordinator.api.get_device_control_value(
+        "PN", 6544, 1, "SN-1", "bat_charger_priority"
+    )
+
+    assert local.writes == [("charger_source_priority", "SOF")]  # key -> label
+    assert read == {"val": "SOF"}
+    cloud.set_device_control_value.assert_not_awaited()
+    cloud.get_device_control_value.assert_not_awaited()
+
+    # A field the local driver does not know still goes to the cloud.
+    await coordinator.api.set_device_control_value(
+        "PN", 6544, 1, "SN-1", "sys_buzzer", "1"
+    )
+    cloud.set_device_control_value.assert_awaited_once()
+
+
+async def test_local_write_errors_keep_the_write_helper_semantics(
+    hass: HomeAssistant,
+) -> None:
+    """A rejection fails at once; a lost reply is settled by read-back."""
+    coordinator, _ = _routed_hybrid(hass, _FakeLocalRoute(ModbusExceptionResponse(3)))
+    with pytest.raises(DessMonitorError) as rejected:
+        await coordinator.api.set_device_control_value(
+            "PN", 6544, 1, "SN-1", "bat_charger_priority", "1"
+        )
+    assert not isinstance(rejected.value, DessMonitorConnectionError)
+
+    coordinator, _ = _routed_hybrid(hass, _FakeLocalRoute(TimeoutError()))
+    with pytest.raises(DessMonitorConnectionError):
+        await coordinator.api.set_device_control_value(
+            "PN", 6544, 1, "SN-1", "bat_charger_priority", "1"
+        )
+
+
+async def test_local_settings_refresh_the_control_cache(hass: HomeAssistant) -> None:
+    """Values the cloud could not deliver appear and trigger entity discovery."""
+    coordinator, _ = _routed_hybrid(hass, _FakeLocalRoute())
+    revision = coordinator.cloud_revision
+
+    coordinator._sync_local_settings()
+
+    assert coordinator.ctrl_value_cache["SN-1"] == {"bat_charger_priority": "OSO"}
+    assert coordinator.cloud_revision == revision + 1
+    coordinator._sync_local_settings()
+    assert coordinator.cloud_revision == revision + 1  # nothing new

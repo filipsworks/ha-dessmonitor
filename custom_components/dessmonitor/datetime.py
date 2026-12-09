@@ -81,6 +81,9 @@ class DessMonitorDateTime(DessMonitorClockControl, DateTimeEntity):
         )
         self._attr_native_value = _parse(initial_value)
 
+    def _parse_value(self, raw: str) -> datetime | None:
+        return _parse(raw)
+
     async def async_set_value(self, value: datetime) -> None:
         """Write the new timestamp to the device."""
         local = dt_util.as_local(value)

@@ -35,6 +35,8 @@ from .server import CollectorIdentity, CollectorServer
 _LOGGER = logging.getLogger(__name__)
 
 _MAX_DEVICE_ADDRESS = 16
+# Settings change rarely (LCD, writes from here); re-read them every N polls.
+_SETTINGS_EVERY_POLLS = 30
 
 
 class DessMonitorLocalCoordinator(DataUpdateCoordinator):
@@ -233,7 +235,56 @@ class DessMonitorLocalCoordinator(DataUpdateCoordinator):
                 continue
             device.values.update(values)
             successful = True
+            if hasattr(driver, "read_settings") and cycle % _SETTINGS_EVERY_POLLS == 0:
+                device.settings.update(
+                    await driver.read_settings(self._send_command, device)
+                )
         return successful
+
+    def setting_device(
+        self, serial: str, product_number: str | None, device_address: Any
+    ) -> LocalDevice | None:
+        """Return the connected inverter whose settings this route reads and writes.
+
+        Matched like hybrid telemetry: by serial, else by collector PN plus
+        RS485 address. None while disconnected or for read-only drivers.
+        """
+        if not self.connected or not hasattr(self._driver, "write_setting"):
+            return None
+        device = self._devices.get(serial)
+        if device is not None:
+            return device
+        if self._identity is None or self._identity.product_number != product_number:
+            return None
+        try:
+            address = int(device_address)
+        except (TypeError, ValueError):
+            return None
+        return next(
+            (item for item in self._devices.values() if item.device_address == address),
+            None,
+        )
+
+    def supports_setting(self, key: str) -> bool:
+        """Return whether the discovered driver can read and write this setting."""
+        return key in getattr(self._driver, "settings", {})
+
+    async def async_read_setting(self, device: LocalDevice, key: str) -> str:
+        """Read one setting live from the inverter."""
+        driver: Any = self._driver
+        value = await driver.read_setting(self._send_command, device, key)
+        device.settings[key] = value
+        return value
+
+    async def async_write_setting(
+        self, device: LocalDevice, key: str, value: str
+    ) -> str:
+        """Write one setting and return what the inverter reports afterwards."""
+        driver: Any = self._driver
+        shown = await driver.write_setting(self._send_command, device, key, value)
+        if driver.settings[key].kind != "button":
+            device.settings[key] = shown
+        return shown
 
     async def _send_command(
         self, payload: bytes, device_code: int, device_address: int

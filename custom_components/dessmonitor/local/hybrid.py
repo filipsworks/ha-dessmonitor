@@ -12,11 +12,15 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 
 from .. import DessMonitorDataUpdateCoordinator
-from ..api import DessMonitorAPI
+from ..api import DessMonitorAPI, DessMonitorConnectionError, DessMonitorError
 from ..const import CONF_LOCAL_COLLECTOR_IP, CONF_LOCAL_COLLECTOR_IPS
 from ..data_sources import with_data_source
 from ..device_support import map_sensor_title
+from ..device_support.device_registry import map_control_field
 from .coordinator import DessMonitorLocalCoordinator
+from .drivers import LocalDevice
+from .modbus import ModbusExceptionResponse
+from .protocol import ProtocolError
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -57,6 +61,9 @@ class DessMonitorHybridCoordinator(DessMonitorDataUpdateCoordinator):
         # Kept as a small compatibility surface for entity/tests that inspect
         # the first configured local transport.
         self.local = self.locals[0]
+        # Holding the collector locally cuts the cloud off from the inverter, so
+        # control reads and writes for settings the local driver knows go local.
+        self.api = LocalSettingsRouter(api, self)  # type: ignore[assignment]
         self._initial_refresh_completed = False
         self._remove_local_listeners = tuple(
             local.async_add_listener(self._handle_local_update) for local in self.locals
@@ -190,11 +197,58 @@ class DessMonitorHybridCoordinator(DessMonitorDataUpdateCoordinator):
         )
         self.last_exception = None
         self.last_update_success = True
+        self._sync_local_settings()
         # DataUpdateCoordinator.async_set_updated_data() resets its refresh
         # timer. Local pushes arrive much faster than the API interval, so using
         # it here would postpone cloud refreshes forever. Notify listeners
         # directly and leave the existing cloud schedule untouched.
         self.async_update_listeners()
+
+    def local_setting(
+        self, pn: str | None, devcode: Any, devaddr: Any, sn: str, field_id: str
+    ) -> tuple[DessMonitorLocalCoordinator, LocalDevice, str, dict[str, str]] | None:
+        """Return the local route serving this control field, if any.
+
+        The result is the route, its inverter, the driver's setting key and the
+        cloud option map (key to label) for translating select values.
+        """
+        for name, config in self.ctrl_field_cache.get(sn, {}).items():
+            if config.get("id") == field_id:
+                break
+        else:
+            return None
+        key = control_key(devcode, name)
+        for local in self.locals:
+            device = local.setting_device(sn, pn, devaddr)
+            if device is not None and local.supports_setting(key):
+                return local, device, key, config.get("options", {})
+        return None
+
+    def _sync_local_settings(self) -> None:
+        """Show settings read from locally held inverters on the control entities."""
+        discovered = False
+        for sn, fields in self.ctrl_field_cache.items():
+            payload = (self.data or {}).get(sn, {})
+            device_meta = payload.get("device", {})
+            pn = payload.get("collector", {}).get("pn")
+            for local in self.locals:
+                device = local.setting_device(sn, pn, device_meta.get("devaddr"))
+                if device is None or not device.settings:
+                    continue
+                values = self.ctrl_value_cache.setdefault(sn, {})
+                for name, config in fields.items():
+                    field_id = config.get("id")
+                    value = device.settings.get(
+                        control_key(device_meta.get("devcode"), name)
+                    )
+                    if field_id and value is not None:
+                        discovered |= field_id not in values
+                        values[field_id] = value
+                break
+        if discovered:
+            # Clock controls are only created once their value is known. Let the
+            # entity loaders run again for values the cloud could not deliver.
+            self.cloud_revision += 1
 
     def _current_local_data(self) -> dict[str, Any]:
         """Combine only healthy local snapshots without losing duplicate serials."""
@@ -209,6 +263,77 @@ class DessMonitorHybridCoordinator(DessMonitorDataUpdateCoordinator):
                     key = f"{serial}@{collector_pn}"
                 combined[key] = payload
         return combined
+
+
+def control_key(devcode: Any, name: str) -> str:
+    """Key of a control field, as its entity's unique ID suffix spells it."""
+    return map_control_field(devcode, name).lower().replace(" ", "_").replace("-", "_")
+
+
+class LocalSettingsRouter:
+    """The cloud API, with settings of a locally held inverter served locally."""
+
+    def __init__(
+        self, api: DessMonitorAPI, hybrid: DessMonitorHybridCoordinator
+    ) -> None:
+        self._api = api
+        self._hybrid = hybrid
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._api, name)
+
+    async def get_device_control_value(
+        self,
+        pn: str,
+        devcode: int,
+        devaddr: int,
+        sn: str,
+        field_id: str,
+        timeout: float = 30,
+    ) -> dict[str, Any]:
+        """Read a control value locally when the local route serves it."""
+        target = self._hybrid.local_setting(pn, devcode, devaddr, sn, field_id)
+        if target is None:
+            return await self._api.get_device_control_value(
+                pn, devcode, devaddr, sn, field_id, timeout=timeout
+            )
+        local, device, key, _options = target
+        try:
+            return {"val": await local.async_read_setting(device, key)}
+        except (TimeoutError, ProtocolError, ConnectionError) as err:
+            raise DessMonitorConnectionError(
+                f"local read of {key} failed: {err}"
+            ) from err
+
+    async def set_device_control_value(
+        self,
+        pn: str,
+        devcode: int,
+        devaddr: int,
+        sn: str,
+        param_id: str,
+        value: str,
+    ) -> dict[str, Any]:
+        """Write a control value locally when the local route serves it."""
+        target = self._hybrid.local_setting(pn, devcode, devaddr, sn, param_id)
+        if target is None:
+            return await self._api.set_device_control_value(
+                pn, devcode, devaddr, sn, param_id, value
+            )
+        local, device, key, options = target
+        text = options.get(str(value), str(value))  # cloud option key -> label
+        try:
+            shown = await local.async_write_setting(device, key, text)
+        except ModbusExceptionResponse as err:
+            raise DessMonitorError(f"inverter rejected {key}={text}: {err}") from err
+        except (TimeoutError, ProtocolError, ConnectionError) as err:
+            raise DessMonitorConnectionError(
+                f"local write of {key} failed: {err}"
+            ) from err
+        except ValueError as err:
+            raise DessMonitorError(f"cannot write {key}={text}: {err}") from err
+        _LOGGER.info("Wrote %s=%s locally; inverter reports %s", key, text, shown)
+        return {"err": 0, "dat": {"val": shown}}
 
 
 def _configured_collector_ips(local_config: dict[str, Any]) -> tuple[str, ...]:

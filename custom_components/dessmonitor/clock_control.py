@@ -14,6 +14,7 @@ import logging
 from collections.abc import Callable
 from typing import Any, cast
 
+from homeassistant.core import callback
 from homeassistant.helpers.entity import Entity, EntityCategory
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
@@ -119,6 +120,29 @@ class DessMonitorClockControl(CoordinatorEntity):
             device_sn, device_meta, collector_meta
         )
         self._attr_entity_category = EntityCategory.CONFIG
+        # The cache value last applied; only a change in it updates the state,
+        # so a cached old value cannot undo a write still in flight.
+        self._cache_seen: str | None = (
+            cast(DessMonitorDataUpdateCoordinator, coordinator)
+            .ctrl_value_cache.get(device_sn, {})
+            .get(param_id)
+        )
+
+    def _parse_value(self, raw: str) -> Any:
+        """Parse a cached control value; each platform supplies its format."""
+        raise NotImplementedError
+
+    @callback
+    def _handle_coordinator_update(self) -> None:
+        """Show a value refreshed in the control cache (local settings, writes)."""
+        coordinator = cast(DessMonitorDataUpdateCoordinator, self.coordinator)
+        raw = coordinator.ctrl_value_cache.get(self._device_sn, {}).get(self._param_id)
+        if raw is not None and raw != self._cache_seen:
+            self._cache_seen = raw
+            parsed = self._parse_value(raw)
+            if parsed is not None:
+                self._attr_native_value = parsed
+        super()._handle_coordinator_update()
 
     async def _async_write(
         self, raw: str, matches: Callable[[str], bool], shown: Any

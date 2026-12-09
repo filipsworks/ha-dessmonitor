@@ -1,8 +1,10 @@
-"""Small read-only driver boundary for local inverter protocols.
+"""Small driver boundary for local inverter protocols.
 
 The coordinator owns connection lifecycle and scheduling; drivers own only
 protocol detection, validation, and value decoding. New collector/inverter
 families can therefore be added without duplicating network or HA logic.
+Drivers are read-only unless they also define ``settings``,
+``read_settings``, ``read_setting`` and ``write_setting`` (Sandi only).
 """
 
 from __future__ import annotations
@@ -17,8 +19,12 @@ from .protocol import ProtocolError
 from .sandi import (
     SANDI_CLOUD_DEVICE_CODE,
     SANDI_PROTOCOL,
+    SANDI_SETTINGS,
     discover_sandi,
     poll_sandi,
+    read_setting,
+    read_settings,
+    write_setting,
 )
 from .smg import (
     SMG_CLOUD_DEVICE_CODE,
@@ -49,6 +55,8 @@ class LocalDevice:
     metadata: dict[str, Any] = field(default_factory=dict)
     values: dict[str, Any] = field(default_factory=dict)
     disabled_queries: set[str] = field(default_factory=set)
+    # Writable settings by key, for drivers that define them.
+    settings: dict[str, str] = field(default_factory=dict)
 
 
 class ReadOnlyLocalDriver(Protocol):
@@ -217,10 +225,17 @@ class SmgModbusDriver:
         )
 
 
+def _modbus_route(device: LocalDevice) -> SmgRoute:
+    return SmgRoute(
+        device.transport_device_code, device.collector_address, device.device_address
+    )
+
+
 class SandiModbusDriver:
-    """Read-only driver for the 2024 Sandi/Anenji Modbus map (devcode 6544)."""
+    """Driver for the 2024 Sandi/Anenji Modbus map (devcode 6544), with settings."""
 
     key = SANDI_PROTOCOL
+    settings = SANDI_SETTINGS
 
     async def discover(
         self,
@@ -259,13 +274,24 @@ class SandiModbusDriver:
         self, send: SendCommand, device: LocalDevice, *, cycle: int
     ) -> dict[str, Any]:
         return await poll_sandi(
-            send,
-            SmgRoute(
-                device.transport_device_code,
-                device.collector_address,
-                device.device_address,
-            ),
-            include_slow=cycle % 6 == 0,
+            send, _modbus_route(device), include_slow=cycle % 6 == 0
+        )
+
+    async def read_settings(
+        self, send: SendCommand, device: LocalDevice
+    ) -> dict[str, str]:
+        return await read_settings(send, _modbus_route(device))
+
+    async def read_setting(
+        self, send: SendCommand, device: LocalDevice, key: str
+    ) -> str:
+        return await read_setting(send, _modbus_route(device), SANDI_SETTINGS[key])
+
+    async def write_setting(
+        self, send: SendCommand, device: LocalDevice, key: str, value: str
+    ) -> str:
+        return await write_setting(
+            send, _modbus_route(device), SANDI_SETTINGS[key], value
         )
 
 

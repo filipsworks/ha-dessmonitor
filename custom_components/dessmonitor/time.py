@@ -73,6 +73,9 @@ class DessMonitorTime(DessMonitorClockControl, TimeEntity):
         )
         self._attr_native_value = _parse(initial_value)
 
+    def _parse_value(self, raw: str) -> time | None:
+        return _parse(raw)
+
     async def async_set_value(self, value: time) -> None:
         """Write the new time to the device."""
         wanted = value.replace(second=0, microsecond=0)

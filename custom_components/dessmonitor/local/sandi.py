@@ -1,4 +1,4 @@
-"""Read-only driver for Sandi/Anenji inverters on the 2024 Modbus map.
+"""Driver for Sandi/Anenji inverters on the 2024 Modbus map.
 
 The map is ``Modbus_RTU Communication Description, Version 1.0, November 2024``:
 protocol number 3-6 in register 184, DessMonitor devcode 6544. It shares the
@@ -7,7 +7,12 @@ SMG-II map, so the SMG plausibility checks pass on it as well, but most
 telemetry sits at other addresses (battery at 277 instead of 215). This driver
 therefore runs before the SMG driver and only claims a route whose register
 184 says 3-6. Register addresses and scaling match
-tools/arduino/sandi_modbus_mqtt/sandi_map.h. No write functions.
+tools/arduino/sandi_modbus_mqtt/sandi_map.h.
+
+While local mode holds the collector the DessMonitor cloud cannot reach the
+inverter, so the settings the cloud exposes as controls are read and written
+here instead, one register at a time, only for the registers in
+SANDI_SETTINGS.
 """
 
 from __future__ import annotations
@@ -15,7 +20,12 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
-from .modbus import ModbusError, to_signed_16
+from .modbus import (
+    ModbusError,
+    build_write_register_request,
+    parse_write_register_response,
+    to_signed_16,
+)
 from .protocol import ProtocolError
 from .smg import (
     _OPERATING_MODES,
@@ -281,3 +291,176 @@ async def poll_sandi(
             continue
         values.update(decode_block(start, registers, fields))
     return values
+
+
+@dataclass(frozen=True, slots=True)
+class SandiSetting:
+    """One writable setting: its register and how its value is written."""
+
+    register: int
+    kind: str  # "number", "select", "time" or "button"
+    divisor: int = 1
+    labels: tuple[tuple[str, int], ...] = ()  # select: (label, raw); button: one raw
+
+
+def _number(register: int, divisor: int = 1) -> SandiSetting:
+    return SandiSetting(register, "number", divisor)
+
+
+def _select(register: int, *labels: tuple[str, int]) -> SandiSetting:
+    return SandiSetting(register, "select", labels=labels)
+
+
+# Keyed like the control entities' unique IDs: the devcode 6544 control name,
+# lower case, spaces and dashes as underscores. Option labels are the cloud's,
+# with the raw values of the 2024 map. Ranges stay with the entities
+# (devcode_6544.CONTROL_RANGES); the inverter rejects anything else itself.
+SANDI_SETTINGS: dict[str, SandiSetting] = {
+    "output_mode": _select(
+        600,
+        ("Single", 0),
+        ("Parallel", 1),
+        ("3P1", 2),
+        ("3P2", 3),
+        ("3P3", 4),
+        ("2P1", 5),
+        ("2P2", 6),
+    ),
+    "main_output_priority": _select(601, ("SUB", 1), ("SBU", 2), ("SUF", 3)),
+    "secondary_output_priority": _select(
+        602, ("OFF", 0), ("SUB", 1), ("SBU", 2), ("SUF", 3)
+    ),
+    "secondary_output_priority_start_time": SandiSetting(603, "time"),
+    "secondary_output_priority_end_time": SandiSetting(604, "time"),
+    "output_voltage_setting": _select(
+        606, ("220V", 2200), ("230V", 2300), ("240V", 2400)
+    ),
+    "output_frequency_setting": _select(607, ("50Hz", 5000), ("60Hz", 6000)),
+    "op2_overload_alarm_setting": _number(608),
+    "whether_the_op2_allows_the_output": _select(609, ("Prohibit", 0), ("Allow", 1)),
+    "battery_type": _select(
+        630,
+        ("AGM", 0),
+        ("FLD", 1),
+        ("USER", 2),
+        ("Li2", 4),
+        ("Li4", 6),
+        ("LiB", 8),
+    ),
+    "battery_overvoltage_protection_point": _number(631, 10),
+    "charger_source_priority": _select(
+        632, ("SOF", 1), ("SNU", 2), ("OSO", 3), ("SOR", 4)
+    ),
+    "secondary_charging_priority": _select(
+        633, ("OFF", 0), ("SOF", 1), ("SNU", 2), ("OSO", 3), ("SOR", 4)
+    ),
+    "secondary_charging_priority_start_time": SandiSetting(634, "time"),
+    "secondary_charging_priority_end_time": SandiSetting(635, "time"),
+    "maximum_charging_voltage": _number(637, 10),
+    "floating_charge_voltage": _number(638, 10),
+    "constant_pressure_to_float_waiting_time": _number(639),
+    "maximum_charging_current": _number(640, 10),
+    "maximum_mains_charging_current": _number(641, 10),
+    "maximum_discharge_current_protection": _number(642),
+    "mains_mode_battery_discharge_recovery_point": _number(643, 10),
+    "mains_mode_battery_low_voltage_protection_point": _number(644, 10),
+    "off_grid_mode_op1_battery_low_voltage_protection_point": _number(645, 10),
+    "off_grid_mode_battery_low_voltage_protection_point": _number(646, 10),
+    "low_dc_protection_soc_in_ac_mode": _number(647),
+    "low_dc_recovery_soc_in_ac_mode": _number(648),
+    "soc_protection_value_of_op1__in_off_grid_mode": _number(649),
+    "battery_low_cut_off_soc": _number(650),
+    "battery_eq_mode_enable": _select(651, ("Prohibit", 0), ("Enable", 1)),
+    "eq_charging_voltage": _number(652, 10),
+    "bat_eq_time": _number(653),
+    "eq_timeout_exit": _number(654),
+    "eq_charging_interval": _number(655),
+    "equalization_activated_immediately": SandiSetting(
+        656, "button", labels=(("PRESS", 1),)
+    ),
+    "input_mode": _select(677, ("APL", 0), ("UPS", 1), ("GNT", 2)),
+    "exit_fault_mode": SandiSetting(695, "button", labels=(("PRESS", 1),)),
+}
+
+# Whole-value blocks holding every readable setting (buttons are write-only).
+_SETTING_BLOCKS = ((600, 12), (630, 26), (677, 1))
+
+
+def encode_setting(setting: SandiSetting, value: str) -> int:
+    """Convert a control value (number, label or HH:MM) to its raw register value."""
+    text = str(value).strip()
+    if setting.kind == "button":
+        return setting.labels[0][1]
+    if setting.kind == "select":
+        for label, raw in setting.labels:
+            if label == text:
+                return raw
+        raise ValueError(f"{text!r} is not an option of register {setting.register}")
+    if setting.kind == "time":
+        hours, _, minutes = text.partition(":")
+        if not (hours.isdigit() and minutes.isdigit()):
+            raise ValueError(f"{text!r} is not a HH:MM time")
+        if int(hours) > 23 or int(minutes) > 59:
+            raise ValueError(f"{text!r} is not a valid time of day")
+        return int(hours) * 100 + int(minutes)
+    raw = round(float(text) * setting.divisor)
+    if not 0 <= raw <= 0xFFFF:
+        raise ValueError(f"{text} does not fit register {setting.register}")
+    return raw
+
+
+def decode_setting(setting: SandiSetting, raw: int) -> str:
+    """Convert a raw register value to the text the control entities show."""
+    if setting.kind == "select":
+        return next(
+            (label for label, value in setting.labels if value == raw), str(raw)
+        )
+    if setting.kind == "time":
+        return f"{raw // 100:02d}:{raw % 100:02d}"
+    if setting.divisor == 1:
+        return str(raw)
+    return f"{raw / setting.divisor:.1f}"
+
+
+async def read_settings(send: SendCommand, route: SmgRoute) -> dict[str, str]:
+    """Read every readable setting in three block reads; unreadable blocks are left out."""
+    registers: dict[int, int] = {}
+    for start, count in _SETTING_BLOCKS:
+        try:
+            words = await read_holding_registers(send, route, start, count)
+        except (TimeoutError, ProtocolError):
+            continue
+        registers.update(zip(range(start, start + count), words))
+    return {
+        key: decode_setting(setting, registers[setting.register])
+        for key, setting in SANDI_SETTINGS.items()
+        if setting.kind != "button" and setting.register in registers
+    }
+
+
+async def read_setting(
+    send: SendCommand, route: SmgRoute, setting: SandiSetting
+) -> str:
+    """Read one setting live."""
+    words = await read_holding_registers(send, route, setting.register, 1)
+    return decode_setting(setting, words[0])
+
+
+async def write_setting(
+    send: SendCommand, route: SmgRoute, setting: SandiSetting, value: str
+) -> str:
+    """Write one setting and return what the inverter reports afterwards."""
+    raw = encode_setting(setting, value)
+    if setting.kind != "button":
+        current = await read_holding_registers(send, route, setting.register, 1)
+        if current[0] == raw:
+            # Rewriting an unchanged value would only wear the inverter's EEPROM.
+            return decode_setting(setting, raw)
+    request = build_write_register_request(route.slave_address, setting.register, raw)
+    response = await send(request, route.device_code, route.collector_address)
+    parse_write_register_response(
+        response, slave_address=route.slave_address, register=setting.register
+    )
+    if setting.kind == "button":
+        return str(value)
+    return await read_setting(send, route, setting)

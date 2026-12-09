@@ -1,8 +1,8 @@
-"""Strict, read-only Modbus RTU helpers for local inverter drivers.
+"""Strict Modbus RTU helpers for local inverter drivers.
 
-Only function code 0x03 (read holding registers) is intentionally implemented.
-Keeping write frame builders out of this module makes the local-mode safety
-boundary easy to audit.
+Function 0x03 reads holding registers for every driver. Function 0x10 writes
+one register; only a driver that declares writable settings (the Sandi 2024
+map) uses it, and only for a register its settings table names.
 """
 
 from __future__ import annotations
@@ -93,6 +93,57 @@ def parse_read_holding_response(
         int.from_bytes(payload[offset : offset + 2], "big")
         for offset in range(0, len(payload), 2)
     )
+
+
+def build_write_register_request(
+    slave_address: int, register: int, value: int
+) -> bytes:
+    """Build a function-16 request that writes one holding register."""
+    _validate_uint(slave_address, 8, "slave_address")
+    _validate_uint(register, 16, "register")
+    _validate_uint(value, 16, "value")
+    frame = bytes(
+        (
+            slave_address,
+            0x10,
+            register >> 8,
+            register & 0xFF,
+            0,
+            1,
+            2,
+            value >> 8,
+            value & 0xFF,
+        )
+    )
+    return frame + crc16_modbus(frame).to_bytes(2, "little")
+
+
+class ModbusExceptionResponse(ModbusError):
+    """The device answered with a Modbus exception (it rejected the request)."""
+
+    def __init__(self, code: int) -> None:
+        # 01: not writable, 03: out of range, 07: not allowed in this mode.
+        super().__init__(f"Modbus exception code {code}")
+        self.code = code
+
+
+def parse_write_register_response(
+    frame: bytes, *, slave_address: int, register: int
+) -> None:
+    """Accept only the exact function-16 echo of one written register."""
+    if len(frame) < 5:
+        raise ModbusError("Modbus response is too short")
+    if int.from_bytes(frame[-2:], "little") != crc16_modbus(frame[:-2]):
+        raise ModbusError("Modbus response CRC does not match")
+    if frame[0] != slave_address:
+        raise ModbusError(
+            f"unexpected Modbus slave address {frame[0]} (expected {slave_address})"
+        )
+    if frame[1] == 0x90 and len(frame) == 5:
+        raise ModbusExceptionResponse(frame[2])
+    expected = bytes((slave_address, 0x10, register >> 8, register & 0xFF, 0, 1))
+    if frame[:-2] != expected:
+        raise ModbusError(f"unexpected Modbus write response {frame.hex()}")
 
 
 def build_read_holding_response(slave_address: int, registers: list[int]) -> bytes:

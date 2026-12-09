@@ -7,10 +7,18 @@ import pytest
 from custom_components.dessmonitor.local.drivers import discover_supported_devices
 from custom_components.dessmonitor.local.modbus import (
     ModbusError,
+    ModbusExceptionResponse,
     build_read_holding_response,
     crc16_modbus,
 )
-from custom_components.dessmonitor.local.sandi import discover_sandi, poll_sandi
+from custom_components.dessmonitor.local.sandi import (
+    SANDI_SETTINGS,
+    discover_sandi,
+    encode_setting,
+    poll_sandi,
+    read_settings,
+    write_setting,
+)
 from custom_components.dessmonitor.local.smg import SmgRoute
 
 # Registers read from a real unit (protocol 4) through its EyeBond datalogger.
@@ -148,3 +156,111 @@ async def test_driver_order_claims_sandi_before_smg() -> None:
     assert devices[0].entity_device_code == 6544
     assert devices[0].values["Battery Voltage"] == 52.1
     assert devices[0].values["Charger Source Priority"] == "OSO"
+
+
+# --- settings (written only while local mode holds the collector) -----------
+
+
+class _Inverter:
+    """Register bank answering function 3 and 16 like the real unit."""
+
+    def __init__(self, registers: dict[int, int], reject: int | None = None) -> None:
+        self.registers = dict(registers)
+        self.writes: list[tuple[int, int]] = []
+        self.reject = reject
+
+    async def send(self, payload: bytes, device_code: int, collector_address: int) -> bytes:
+        assert int.from_bytes(payload[-2:], "little") == crc16_modbus(payload[:-2])
+        slave, function = payload[0], payload[1]
+        register = int.from_bytes(payload[2:4], "big")
+        if function == 0x10:
+            value = int.from_bytes(payload[7:9], "big")
+            if value == self.reject:
+                frame = bytes((slave, 0x90, 3))
+                return frame + crc16_modbus(frame).to_bytes(2, "little")
+            self.writes.append((register, value))
+            self.registers[register] = value
+            echo = payload[:6]
+            return echo + crc16_modbus(echo).to_bytes(2, "little")
+        count = int.from_bytes(payload[4:6], "big")
+        return build_read_holding_response(
+            slave, [self.registers.get(register + i, 0) for i in range(count)]
+        )
+
+
+_ROUTE = SmgRoute(1, 0xFF, 1)
+# Settings read from the real unit through the bridge: OSO, SBU, LiB, 10 A AC.
+_SETTINGS = {
+    600: 0, 601: 2, 602: 0, 603: 0, 604: 0, 606: 2300, 607: 5000, 608: 50, 609: 0,
+    630: 8, 631: 590, 632: 3, 633: 0, 634: 2330, 635: 600, 637: 564, 638: 564,
+    639: 30, 640: 1500, 641: 100, 642: 0, 643: 0, 644: 520, 645: 480, 646: 400,
+    647: 20, 648: 30, 649: 0, 650: 0, 651: 0, 652: 620, 653: 60, 654: 120,
+    655: 30, 677: 0,
+}
+
+
+async def test_settings_decode_to_the_cloud_control_values() -> None:
+    """Labels, scaled numbers and HH:MM match what the 6544 controls show."""
+    values = await read_settings(_Inverter(_SETTINGS).send, _ROUTE)
+    assert values["charger_source_priority"] == "OSO"
+    assert values["main_output_priority"] == "SBU"
+    assert values["secondary_charging_priority"] == "OFF"
+    assert values["battery_type"] == "LiB"
+    assert values["output_voltage_setting"] == "230V"
+    assert values["maximum_mains_charging_current"] == "10.0"
+    assert values["floating_charge_voltage"] == "56.4"
+    assert values["eq_timeout_exit"] == "120"
+    assert values["secondary_charging_priority_start_time"] == "23:30"
+    assert values["secondary_charging_priority_end_time"] == "06:00"
+    assert "exit_fault_mode" not in values  # buttons are write-only
+    assert len(values) == len(SANDI_SETTINGS) - 2
+
+
+async def test_write_sends_one_function_16_and_reads_back() -> None:
+    inverter = _Inverter(_SETTINGS)
+    shown = await write_setting(
+        inverter.send, _ROUTE, SANDI_SETTINGS["maximum_mains_charging_current"], "80.0"
+    )
+    assert inverter.writes == [(641, 800)]
+    assert shown == "80.0"
+
+    shown = await write_setting(
+        inverter.send, _ROUTE, SANDI_SETTINGS["charger_source_priority"], "SOF"
+    )
+    assert inverter.writes[-1] == (632, 1) and shown == "SOF"
+
+    await write_setting(
+        inverter.send,
+        _ROUTE,
+        SANDI_SETTINGS["secondary_output_priority_start_time"],
+        "07:45",
+    )
+    assert inverter.writes[-1] == (603, 745)
+
+    await write_setting(inverter.send, _ROUTE, SANDI_SETTINGS["exit_fault_mode"], "1")
+    assert inverter.writes[-1] == (695, 1)
+
+
+async def test_unchanged_values_are_not_rewritten() -> None:
+    """A rewrite of the same value would only wear the inverter's EEPROM."""
+    inverter = _Inverter(_SETTINGS)
+    shown = await write_setting(
+        inverter.send, _ROUTE, SANDI_SETTINGS["charger_source_priority"], "OSO"
+    )
+    assert shown == "OSO" and inverter.writes == []
+
+
+async def test_rejected_and_unencodable_writes_raise() -> None:
+    inverter = _Inverter(_SETTINGS, reject=1300)
+    with pytest.raises(ModbusExceptionResponse):
+        await write_setting(
+            inverter.send, _ROUTE, SANDI_SETTINGS["maximum_charging_current"], "130"
+        )
+    for key, value in (
+        ("charger_source_priority", "OFF"),
+        ("secondary_output_priority_start_time", "24:00"),
+        ("maximum_charging_current", "abc"),
+    ):
+        with pytest.raises(ValueError):
+            encode_setting(SANDI_SETTINGS[key], value)
+    assert inverter.writes == []
