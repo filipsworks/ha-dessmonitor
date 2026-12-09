@@ -472,9 +472,42 @@ async def test_local_settings_refresh_the_control_cache(hass: HomeAssistant) -> 
     coordinator, _ = _routed_hybrid(hass, _FakeLocalRoute())
     revision = coordinator.cloud_revision
 
-    coordinator._sync_local_settings()
+    coordinator._apply_local_settings(coordinator.data)
 
     assert coordinator.ctrl_value_cache["SN-1"] == {"bat_charger_priority": "OSO"}
     assert coordinator.cloud_revision == revision + 1
-    coordinator._sync_local_settings()
+    coordinator._apply_local_settings(coordinator.data)
     assert coordinator.cloud_revision == revision + 1  # nothing new
+
+
+async def test_local_settings_replace_the_frozen_cloud_copies(
+    hass: HomeAssistant,
+) -> None:
+    """The cloud's copy of a setting stops at the last upload before local mode.
+
+    A number entity reads data points before the control cache, so a frozen
+    cloud copy (60 A) undid every local write once its stale-poll guard ran out.
+    """
+    local = _FakeLocalRoute()
+    local.device.settings["maximum_mains_charging_current"] = "20.0"
+    coordinator, _ = _routed_hybrid(hass, local)
+    coordinator.ctrl_field_cache["SN-1"]["Maximum mains charging current"] = {
+        "id": "bat_eybond_read_43995",
+        "type": "value",
+    }
+    data = {
+        "SN-1": {
+            **coordinator.data["SN-1"],
+            "data": [
+                {"title": "Maximum mains charging current", "val": "60", "unit": "A"},
+                {"title": "Charger Source Priority", "val": "SOF", "unit": ""},
+            ],
+        }
+    }
+
+    coordinator._apply_local_settings(data)
+
+    points = {p["title"]: p["val"] for p in data["SN-1"]["data"]}
+    assert points["Maximum mains charging current"] == "20.0"
+    assert points["Charger Source Priority"] == "SOF"  # selects keep their source
+    assert coordinator.ctrl_value_cache["SN-1"]["bat_eybond_read_43995"] == "20.0"

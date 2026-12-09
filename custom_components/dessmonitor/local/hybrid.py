@@ -110,6 +110,12 @@ class DessMonitorHybridCoordinator(DessMonitorDataUpdateCoordinator):
         await super().async_shutdown()
 
     async def _async_update_data(self) -> dict[str, Any]:
+        """Refresh cloud state, then overlay healthy local measurements and settings."""
+        data = await self._async_merged_data()
+        self._apply_local_settings(data)
+        return data
+
+    async def _async_merged_data(self) -> dict[str, Any]:
         """Refresh cloud state, then overlay healthy local measurements."""
         local_data = self._current_local_data()
         local_available = bool(local_data)
@@ -197,7 +203,7 @@ class DessMonitorHybridCoordinator(DessMonitorDataUpdateCoordinator):
         )
         self.last_exception = None
         self.last_update_success = True
-        self._sync_local_settings()
+        self._apply_local_settings(self.data)
         # DataUpdateCoordinator.async_set_updated_data() resets its refresh
         # timer. Local pushes arrive much faster than the API interval, so using
         # it here would postpone cloud refreshes forever. Notify listeners
@@ -224,31 +230,55 @@ class DessMonitorHybridCoordinator(DessMonitorDataUpdateCoordinator):
                 return local, device, key, config.get("options", {})
         return None
 
-    def _sync_local_settings(self) -> None:
-        """Show settings read from locally held inverters on the control entities."""
+    def _apply_local_settings(self, data: dict[str, Any]) -> None:
+        """Make settings read from locally held inverters win over cloud copies.
+
+        They go to the control cache the entities read. The cloud's data points
+        for them are overwritten as well: the cloud keeps the values uploaded
+        before local mode took the collector, so those copies never change
+        again, and number entities read data points before the cache.
+        """
         discovered = False
         for sn, fields in self.ctrl_field_cache.items():
-            payload = (self.data or {}).get(sn, {})
-            device_meta = payload.get("device", {})
-            pn = payload.get("collector", {}).get("pn")
-            for local in self.locals:
-                device = local.setting_device(sn, pn, device_meta.get("devaddr"))
-                if device is None or not device.settings:
+            payload = data.get(sn, {})
+            device = self._local_settings_device(sn, payload)
+            if device is None:
+                continue
+            devcode = payload.get("device", {}).get("devcode")
+            values = self.ctrl_value_cache.setdefault(sn, {})
+            by_title: dict[str, str] = {}
+            for name, config in fields.items():
+                field_id = config.get("id")
+                value = device.settings.get(control_key(devcode, name))
+                if not field_id or value is None:
                     continue
-                values = self.ctrl_value_cache.setdefault(sn, {})
-                for name, config in fields.items():
-                    field_id = config.get("id")
-                    value = device.settings.get(
-                        control_key(device_meta.get("devcode"), name)
-                    )
-                    if field_id and value is not None:
-                        discovered |= field_id not in values
-                        values[field_id] = value
-                break
+                discovered |= field_id not in values
+                values[field_id] = value
+                # Only free values: select labels may differ from how the
+                # cloud data shows the same setting (230V against 230.0).
+                if config.get("type") == "value":
+                    for title in (name, map_control_field(devcode, name)):
+                        by_title[title.strip().casefold()] = value
+            for point in payload.get("data", []):
+                title = point.get("title")
+                if isinstance(title, str) and title.strip().casefold() in by_title:
+                    point["val"] = by_title[title.strip().casefold()]
         if discovered:
             # Clock controls are only created once their value is known. Let the
             # entity loaders run again for values the cloud could not deliver.
             self.cloud_revision += 1
+
+    def _local_settings_device(
+        self, sn: str, payload: dict[str, Any]
+    ) -> LocalDevice | None:
+        """Return the locally held inverter with settings read for this device."""
+        device_meta = payload.get("device", {})
+        pn = payload.get("collector", {}).get("pn")
+        for local in self.locals:
+            device = local.setting_device(sn, pn, device_meta.get("devaddr"))
+            if device is not None and device.settings:
+                return device
+        return None
 
     def _current_local_data(self) -> dict[str, Any]:
         """Combine only healthy local snapshots without losing duplicate serials."""
